@@ -139,3 +139,14 @@ Nif504203630, Nif514327596).
 - 2026-08-25: design discussed and approved in chat (5 categories,
   partner-owned classification, expense default, ticket retired, only
   Plate resale). Implementation awaits owner's go after appendix review.
+- 2026-08-25 (later): implemented (addons-hio 2bf8e4c/920f17b/fa72855 +
+  pipeline/tools commits). Open tension "gate vs e-Fatura lag" resolved by
+  the owner: the gate becomes NON-BLOCKING with a safeguard — process
+  beverage/makro without a reconciliation line only when the QR buyer NIF
+  equals the company VAT (`reconciliation_pending` flag until the ATCUD
+  recheck links it); credit notes typed from the QR doc type (payload
+  `doc_type`). Late/missed invoices ride the installed
+  `sh_all_in_one_backdate_adv` module (PO/receipt/bill dated from
+  `date_order` = QR emission date); goods already absorbed by a stock
+  count still need a compensating adjustment — backdating fixes dates,
+  not quantities.

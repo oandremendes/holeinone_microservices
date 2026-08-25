@@ -85,3 +85,11 @@ def test_payload_carries_atcud():
     p = odoo_send.build_payload(dict(FILE_ROW, atcud='JFZ4PTHN-011485'), dict(EXT))
     assert p['atcud'] == 'JFZ4PTHN-011485'
     assert 'atcud' not in odoo_send.build_payload(dict(FILE_ROW), dict(EXT))
+
+
+def test_payload_carries_qr_doc_type():
+    # o tipo de documento do QR (campo D) é o sinal primário de nota de
+    # crédito no Odoo — dispensa esperar pela linha de reconciliação
+    p = odoo_send.build_payload(dict(FILE_ROW, doc_type='NC'), dict(EXT))
+    assert p['doc_type'] == 'NC'
+    assert 'doc_type' not in odoo_send.build_payload(dict(FILE_ROW), dict(EXT))
