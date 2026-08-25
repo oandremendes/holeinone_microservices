@@ -102,6 +102,14 @@ SUPPLIER_HINTS = {
         'NUNCA quantity=1 com o total da linha como preço unitário. '
         'line_total_cents mantém o valor impresso (Val.total).'
     ),
+    'fnac': (
+        'Retalho. As linhas "NNNNNN SUGERE (desconto)" e "Desconto '
+        'Fidelidade" são descontos do artigo a que se seguem no talão: NÃO '
+        'as extraias como linhas separadas — incorpora o desconto na linha '
+        'do artigo (line_total_cents e unit_price_eur líquidos do '
+        'desconto). A soma das linhas tem de bater certo com a base do '
+        'quadro de IVA.'
+    ),
     'soares': 'Fornecedor local. Extrai as linhas tal como impressas.',
 }
 
