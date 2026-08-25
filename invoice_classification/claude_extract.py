@@ -26,7 +26,7 @@ PROMPT = (
 # Conjunto extensível: basta acrescentar a supplier_key aqui.
 MEAL_SUPPLIERS = {
     'adomarinho', 'algarage', 'americansmash', 'anticapizzeria',
-    'apaisagem', 'azeitona', 'bagga', 'beiramar', 'burgerking', 'butchers',
+    'apaisagem', 'azeitona', 'bagga', 'capriccio', 'beiramar', 'burgerking', 'butchers',
     'dominos', 'estrelaguia', 'eurolatina', 'goldenmarina', 'graziemille',
     'gustozza', 'imperio', 'matchpoint', 'mcdonalds', 'mourapao', 'news',
     'osakasushi', 'pizzahut', 'prosaaromaticas', 'reichurrasco',
