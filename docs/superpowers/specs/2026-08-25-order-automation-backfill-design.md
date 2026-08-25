@@ -36,6 +36,11 @@ imports (2025-02-15 → 2026-02-20, all draft) and 1 462 OCR invoices wait.
    already absorbed the goods (backdate fixes dates, not quantities).
 3. Every lifecycle step must be **operable over XML-RPC**, so the full
    2025 replay can be dress-rehearsed on a snapshot copy before deploying.
+4. **Off by default (kill switch).** The automation ships disabled:
+   `ir.config_parameter` `hio_automate_orders.enabled` (absent/'False' =
+   off). `action_validate` and `process_next_days` refuse with a clear
+   message while off — UI and XML-RPC alike. It is turned on explicitly
+   («we are ready to go»), after the rehearsal and the prerequisites.
 
 ## Fix list
 
@@ -98,7 +103,8 @@ imports (2025-02-15 → 2026-02-20, all draft) and 1 462 OCR invoices wait.
   cutoff in one automation); day fails loudly on a non-matched invoice;
   PO/SO/MO/delivery happy path on fixtures; F1 (wizard leftover ⇒ day
   error, no state writes); F3 dates; F5 multiple imports; F7 overlap;
-  F10 (expense invoice ⇒ no PO).
+  F10 (expense invoice ⇒ no PO); kill switch off ⇒ validate/process
+  refuse, on ⇒ proceed.
 - **F10 — category-aware PO step (found in spec review).** The replay's
   `_process_purchase_orders` currently calls `action_process_invoice` on
   EVERY matched invoice of the day — after the five-category change that
