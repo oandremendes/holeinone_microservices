@@ -7,11 +7,9 @@ CATEGORIES = {
     'jmv': 'beverage', 'overseas': 'beverage',
     'absolutlyvintage': 'beverage', 'sumolcompal': 'beverage',
     'winecastle': 'beverage', 'garrafeiranacional': 'beverage',
-    'marina': 'beverage',
     # stock (trackable goods)
     'lidl': 'stock', 'spar': 'stock', 'intermarche': 'stock',
-    'continente': 'stock', 'pingodoce': 'stock', 'pingo_doce': 'stock',
-    'auchan': 'stock', 'orientalshopping': 'stock',
+    'continente': 'stock', 'pingodoce': 'stock', 'pingo_doce': 'stock', 'orientalshopping': 'stock',
     'seminoshopping': 'stock', 'goldenmarina': 'stock',
     'negociodachina': 'stock', 'yuanhua': 'stock', 'chengzongfei': 'stock',
     'quarteirashopping': 'stock', 'sulcones': 'stock',
@@ -21,6 +19,8 @@ CATEGORIES = {
     # landlords/collision guards (fixed 2026-08-25 after false name-matches)
     'aguia': 'expense', 'estrelaguia': 'expense', 'constamarina': 'expense',
     'mourapao': 'expense',  # restaurant/café (staff meals), not a supplier
+    'marina': 'expense',    # Marina de Vilamoura: esplanade/deck concession rents
+    'auchan': 'expense',    # purchases are equipment/electronics, not tracked goods
     # makro
     'makro': 'makro', 'makro_gas': 'makro',
 }
