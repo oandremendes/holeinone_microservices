@@ -79,7 +79,15 @@ SUPPLIER_HINTS = {
         'documento. Linhas com código de artigo.'
     ),
     'jmv': 'Distribuidor de bebidas. Fatura com códigos de artigo por linha.',
-    'overseas': 'Importador de bebidas/vinhos. Fatura com códigos de artigo por linha.',
+    'overseas': (
+        'Importador de bebidas/vinhos. Fatura com códigos de artigo por '
+        'linha. As linhas "Case Saver/Case Offer - N for €X" são descontos '
+        'de grade da linha de produto correspondente (N unidades por €X com '
+        'IVA): NÃO as extraias como linhas separadas — incorpora o desconto '
+        'na linha do produto, com line_total_cents = n_grades × (X/1.23) em '
+        'cêntimos sem IVA e unit_price_eur = total da linha ÷ quantidade. A '
+        'soma das linhas tem de bater certo com a base do quadro de IVA.'
+    ),
     'absolutlyvintage': 'Comércio de vinhos. Fatura com códigos de artigo por linha.',
     'garrafeiranacional': 'Garrafeira (vinhos e destilados).',
     'makro': (
