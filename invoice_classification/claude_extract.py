@@ -28,10 +28,16 @@ MEAL_SUPPLIERS = {
     'americansmash', 'anticapizzeria', 'apaisagem', 'bagga', 'beiramar',
     'burgerking', 'butchers', 'dominos', 'eurolatina', 'goldenmarina',
     'graziemille', 'gustozza', 'matchpoint', 'mcdonalds', 'mourapao',
-    'osakasushi', 'pizzahut', 'plate', 'prosaaromaticas', 'reichurrasco',
+    'osakasushi', 'pizzahut', 'prosaaromaticas', 'reichurrasco',
     'sushimishi', 'sweetcup', 'tabernamodesto', 'tribulum', 'tuttapanna',
     'zorba',
 }
+
+# Fornecedores cuja comida REVENDEMOS: a fatura tem de ficar totalmente
+# itemizada (nunca colapsar em "Despesa Refeição") para a reconciliação
+# comprado-vs-vendido. Plate é o nome comercial do Sofian. NUNCA colocar
+# estas keys em MEAL_SUPPLIERS (teste guarda a invariante).
+RESALE_FOOD_SUPPLIERS = {'plate', 'sofian'}
 
 MEAL_PROMPT = (
     'REGRA ESPECIAL (documento de restauração/café): NÃO extraias os artigos '

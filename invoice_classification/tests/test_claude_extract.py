@@ -107,3 +107,16 @@ def test_meal_suppliers_get_aggregated_lines_prompt(tmp_path):
     # the _nc suffix does not defeat the category
     nc = ce.build_content(str(p), 'reichurrasco_nc')[1]['text']
     assert 'Despesa Refei' in nc
+
+
+def test_resale_food_supplier_is_never_meal_collapsed(tmp_path):
+    """Plate (nome comercial do Sofian): a comida é revendida — a fatura
+    tem de ficar totalmente itemizada para o comprado-vs-vendido."""
+    import claude_extract as ce
+    p = tmp_path / 'x.pdf'
+    p.write_bytes(b'%PDF resale')
+    assert 'plate' in ce.RESALE_FOOD_SUPPLIERS
+    assert not (ce.RESALE_FOOD_SUPPLIERS & ce.MEAL_SUPPLIERS)
+    for key in ('plate', 'sofian', 'plate_nc'):
+        text = ce.build_content(str(p), key)[1]['text']
+        assert 'Despesa Refei' not in text

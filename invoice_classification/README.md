@@ -35,7 +35,7 @@ Known suppliers are seeded into the `state.db` supplier registry (NIF → key); 
 | Novadis | 504350900 | Beer (Heineken/Guinness) |
 | Absolutly Vintage | 516001906 | Spirits |
 
-Restaurant/café/snack suppliers listed in `claude_extract.MEAL_SUPPLIERS` get the per-rate `Despesa Refeição` extraction (add a key there to enrol a new one). Supplier hints live in `claude_extract.SUPPLIER_HINTS`; IVA quirks (Teófilo doubled-N, Oriental/Semino/GoldenMarina base-in-N) in `validation.IVA_QUIRKS`.
+Restaurant/café/snack suppliers listed in `claude_extract.MEAL_SUPPLIERS` get the per-rate `Despesa Refeição` extraction (add a key there to enrol a new one). Exception: `claude_extract.RESALE_FOOD_SUPPLIERS` (Plate — business name of Sofian) sell food we RESELL, so their bills always extract fully itemized for the purchased-vs-sold reconciliation; never move those keys into `MEAL_SUPPLIERS`. Supplier hints live in `claude_extract.SUPPLIER_HINTS`; IVA quirks (Teófilo doubled-N, Oriental/Semino/GoldenMarina base-in-N) in `validation.IVA_QUIRKS`.
 
 ### Receipts
 
@@ -238,7 +238,7 @@ Phase A — per new PDF at the top level of a scan folder:
 
 Phase B — every run (including quiet ticks):
 0. **Approval markers**: `ScanSnap/APPROVED/*.json` from QA_Faturas are consumed first — `action: ok` sends the stored extraction (with the human's header `overrides`) to Odoo, gate bypassed; `action: nao_fatura` retires the row and moves the PDF to `QA/Nao Fatura/`. Transient Odoo failures keep the marker for the next tick
-1. **Claude extraction**: Whole PDF, structured line items in integer cents; meal suppliers get per-rate `Despesa Refeição` lines; Makro payloads carry `invoice_type: makro`
+1. **Claude extraction**: Whole PDF, structured line items in integer cents; meal suppliers get per-rate `Despesa Refeição` lines (resale-food suppliers — Plate/Sofian — stay fully itemized); `invoice_type` is resolved in Odoo from the supplier's partner category (`import.ocr.match.partner.invoice_type`) — the payload only carries the `makro` bootstrap hint
 2. **Validation gate**: total/IVA vs QR (±2c, quirk table), reference (exact, token-based, or ATCUD-confirmed near-miss), date, line sums (rounding-tolerant), base+IVA consistency
 3. **Delivery**: Pass → file into `INTEGRATED/YYYY/MM/`, write `EXTRACTED/<name>.json` (carries `md5` and, when held, a human-readable `validation.reason`), POST to Odoo with the Drive `document_url` and the document's `atcud` (the QR's H field — Odoo's Monthly Reconciliation joins on it exactly); the webhook's `products_unknown` reply lands in the artifact for the QA_Faturas badge. Fail → JSON written, held as `needs_review` for second approval in QA_Faturas; no-QR holds get the extracted date prefilled into the filename. Transient errors retry on later runs
 
