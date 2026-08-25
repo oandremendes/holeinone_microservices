@@ -93,7 +93,14 @@ SUPPLIER_HINTS = {
     'makro': (
         'Cash & carry. As linhas têm código de artigo Makro; a fatura mostra '
         'valores por linha COM e SEM IVA e um resumo por taxa no final. Pode '
-        'ter várias páginas — extrai as linhas de todas.'
+        'ter várias páginas — extrai as linhas de todas. ATENÇÃO às colunas '
+        '"PR Unit/KG | Unit/KG | Preço U.V. | Quant": "Quant" é o número de '
+        'embalagens e "Unit/KG" é o peso (KG) ou nº de unidades POR '
+        'embalagem. Para artigos ao peso (PACK=KG) e para caixas multi-'
+        'unidade (ex.: BX de 12), quantity = Quant × Unit/KG (decimal para '
+        'pesos) e unit_price_eur = "PR Unit/KG" (preço por KG/unidade) — '
+        'NUNCA quantity=1 com o total da linha como preço unitário. '
+        'line_total_cents mantém o valor impresso (Val.total).'
     ),
     'soares': 'Fornecedor local. Extrai as linhas tal como impressas.',
 }
