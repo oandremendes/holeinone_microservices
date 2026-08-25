@@ -15,13 +15,22 @@ import xmlrpc.client
 from partner_categories import CATEGORIES
 
 
-def plan_changes(existing_matches, existing_partners, categories):
+def plan_changes(existing_matches, existing_partners, categories,
+                 supplier_nifs=None):
     """Pure planning: (updates, creates, unresolved).
     updates: (match_id, key, category) for rows whose category differs.
-    creates: (key, partner_id, category) when exactly one res.partner name
-             contains the key (case-insensitive, underscores as spaces).
+    creates: (key, partner_id, category) — partner resolved by NIF
+             (supplier registry vs res.partner.vat digits, deterministic)
+             or, failing that, by unambiguous name containment.
     unresolved: keys with no match row and no resolvable partner."""
+    import re
     by_key = {m['partner_import'].lower(): m for m in existing_matches}
+    by_vat = {}
+    for p in existing_partners:
+        digits = re.sub(r'\D', '', p.get('vat') or '')[-9:]
+        if len(digits) == 9:
+            by_vat.setdefault(digits, []).append(p)
+    supplier_nifs = supplier_nifs or {}
     updates, creates, unresolved = [], [], []
     for key, cat in sorted(categories.items()):
         m = by_key.get(key)
@@ -29,9 +38,15 @@ def plan_changes(existing_matches, existing_partners, categories):
             if m.get('invoice_type') != cat:
                 updates.append((m['id'], key, cat))
             continue
-        cands = [p for p in existing_partners
-                 if key.replace('_', ' ') in p['name'].lower()
-                 or key in p['name'].lower().replace(' ', '')]
+        cands = []
+        for nif in supplier_nifs.get(key, []):
+            cands = by_vat.get(nif, [])
+            if len(cands) == 1:
+                break
+        if len(cands) != 1:
+            cands = [p for p in existing_partners
+                     if key.replace('_', ' ') in p['name'].lower()
+                     or key in p['name'].lower().replace(' ', '')]
         if len(cands) == 1:
             creates.append((key, cands[0]['id'], cat))
         else:
@@ -45,6 +60,7 @@ def main():
     ap.add_argument('--db', required=True)
     ap.add_argument('--login', required=True)
     ap.add_argument('--keyfile', required=True)
+    ap.add_argument('--nifs', help='supplier_key|nif file (from state.db)')
     ap.add_argument('--apply', action='store_true')
     a = ap.parse_args()
     key = open(a.keyfile).read().strip()
@@ -60,8 +76,15 @@ def main():
     matches = call('import.ocr.match.partner', 'search_read', [],
                    fields=['partner_import', 'invoice_type'])
     partners = call('res.partner', 'search_read',
-                    [('supplier_rank', '>', 0)], fields=['name'])
-    updates, creates, unresolved = plan_changes(matches, partners, CATEGORIES)
+                    [('is_company', '=', True)], fields=['name', 'vat'])
+    supplier_nifs = {}
+    if a.nifs:
+        for line in open(a.nifs):
+            if '|' in line:
+                k, nif = line.strip().split('|', 1)
+                supplier_nifs.setdefault(k, []).append(nif.strip())
+    updates, creates, unresolved = plan_changes(
+        matches, partners, CATEGORIES, supplier_nifs)
     for mid, k, cat in updates:
         print(f'UPDATE match {mid} ({k}) -> {cat}')
     for k, pid, cat in creates:
