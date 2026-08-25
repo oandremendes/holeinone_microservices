@@ -3,7 +3,7 @@ spec were resolved with the owner before running --apply."""
 CATEGORIES = {
     # beverage
     'soares': 'beverage', 'teofilo': 'beverage', 'novadis': 'beverage',
-    'justdrinks': 'beverage', 'garcias': 'beverage', 'aguia': 'beverage',
+    'justdrinks': 'beverage', 'garcias': 'beverage',
     'jmv': 'beverage', 'overseas': 'beverage',
     'absolutlyvintage': 'beverage', 'sumolcompal': 'beverage',
     'winecastle': 'beverage', 'garrafeiranacional': 'beverage',
@@ -16,8 +16,10 @@ CATEGORIES = {
     'negociodachina': 'stock', 'yuanhua': 'stock', 'chengzongfei': 'stock',
     'quarteirashopping': 'stock', 'sulcones': 'stock', 'mourapao': 'stock',
     'prosaaromaticas': 'stock', 'delta': 'stock',
-    # resale food (Plate is the business name of Sofian)
-    'plate': 'resale_food', 'sofian': 'resale_food',
+    # resale food (key 'plate'; the legal supplier is named Sofian)
+    'plate': 'resale_food',
+    # landlords/collision guards (fixed 2026-08-25 after false name-matches)
+    'aguia': 'expense', 'estrelaguia': 'expense', 'constamarina': 'expense',
     # makro
     'makro': 'makro', 'makro_gas': 'makro',
 }

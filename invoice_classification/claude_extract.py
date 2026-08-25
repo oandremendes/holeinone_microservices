@@ -36,8 +36,9 @@ MEAL_SUPPLIERS = {
 # Fornecedores cuja comida REVENDEMOS: a fatura tem de ficar totalmente
 # itemizada (nunca colapsar em "Despesa Refeição") para a reconciliação
 # comprado-vs-vendido. Plate é o nome comercial do Sofian. NUNCA colocar
-# estas keys em MEAL_SUPPLIERS (teste guarda a invariante).
-RESALE_FOOD_SUPPLIERS = {'plate', 'sofian'}
+# estas keys em MEAL_SUPPLIERS (teste guarda a invariante). A key é só
+# 'plate' (nome comercial); o fornecedor legal chama-se Sofian.
+RESALE_FOOD_SUPPLIERS = {'plate'}
 
 MEAL_PROMPT = (
     'REGRA ESPECIAL (documento de restauração/café): NÃO extraias os artigos '
