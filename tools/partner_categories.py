@@ -14,12 +14,13 @@ CATEGORIES = {
     'auchan': 'stock', 'orientalshopping': 'stock',
     'seminoshopping': 'stock', 'goldenmarina': 'stock',
     'negociodachina': 'stock', 'yuanhua': 'stock', 'chengzongfei': 'stock',
-    'quarteirashopping': 'stock', 'sulcones': 'stock', 'mourapao': 'stock',
+    'quarteirashopping': 'stock', 'sulcones': 'stock',
     'prosaaromaticas': 'stock', 'delta': 'stock',
     # resale food (key 'plate'; the legal supplier is named Sofian)
     'plate': 'resale_food',
     # landlords/collision guards (fixed 2026-08-25 after false name-matches)
     'aguia': 'expense', 'estrelaguia': 'expense', 'constamarina': 'expense',
+    'mourapao': 'expense',  # restaurant/café (staff meals), not a supplier
     # makro
     'makro': 'makro', 'makro_gas': 'makro',
 }
