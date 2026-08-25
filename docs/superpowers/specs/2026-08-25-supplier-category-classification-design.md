@@ -60,8 +60,10 @@ route documents to the right channel — and needs a proper home.
 7. Owner answers: (a) tracked goods are stockable/consumable products in
    Odoo from day one (any non-stockable is a data error to fix);
    (b) purchased-vs-sold for Plate is set up later, in Odoo;
-   (c) **only Plate is resale** — Sofian, Butchers, Sushimishi, Gustozza
-   and every other restaurant are staff meals → `expense`.
+   (c) **only Plate is resale** — Butchers, Sushimishi, Gustozza and every
+   other restaurant are staff meals → `expense`. **Plate is the business
+   name of Sofian**: one supplier, two vendor-name variants; both must
+   resolve to the same partner, category `resale_food`.
 
 ## Plan
 
@@ -104,13 +106,14 @@ Oriental Shopping, Semino Shopping, Golden Marina, Negócio da China,
 Yuanhua, Chengzongfei, Quarteira Shopping?, Sulcones, Mourapão?,
 Prosa Aromáticas, Delta?
 
-**resale_food (1)**: Plate.
+**resale_food (1)**: Plate (= Sofian — same supplier under its business
+name; map both vendor-name variants to this partner).
 
 **makro (1)**: Makro (incl. makro_gas).
 
 **expense (everything else, ~99)**: restaurants/staff meals (Reichurrasco,
 Pizza Hut, McDonald's, American Smash, Grazie Mille, Gustozza, Sushimishi,
-Taberna Modesto, Butchers, Sofian, Azeitona?, Beiramar?, Império?…),
+Taberna Modesto, Butchers, Azeitona?, Beiramar?, Império?…),
 hotels (Ibis, Novotel), fuel (Galp, BP, Cepsa, Moeve, Repsol ×2, Tfuel,
 Rubis), utilities/contracts (NOS, Inframoura, Hidroquarteirense, CML,
 Alparques), services (Securitas, Grenke, BCP, SPAutores, Notário
