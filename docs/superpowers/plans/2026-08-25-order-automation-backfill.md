@@ -27,8 +27,8 @@ rehearsal against a local server on a snapshot copy.
   `psql -d postgres -t -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='test_hio_pm'" >/dev/null; dropdb --if-exists test_hio_pm; venv/bin/python odoo/odoo-bin -c odoo.conf -d test_hio_pm -i hio_purchase_management,hio_automate_orders --test-tags /hio_automate_orders --stop-after-init --http-port=8071`
   Success = `0 failed, 0 error(s)`. At the end of the plan also rerun
   `--test-tags /hio_purchase_management` (must stay green).
-- Kill switch: `ir.config_parameter` key `hio_automate_orders.enabled`;
-  absent or anything but `'True'` = OFF. Gate horizon:
+- Kill switch = the rolling `ir.cron` ships `active=False` (noupdate);
+  manual/XML-RPC operation is always allowed. Gate horizon:
   `hio_automate_orders.gate_horizon_days`, default `42`.
 - Stock-flow categories are exactly `('beverage', 'makro', 'stock',
   'resale_food')` (spec 2026-08-25 categories; `expense` never creates a
@@ -41,20 +41,24 @@ rehearsal against a local server on a snapshot copy.
 
 ---
 
-### Task 1: Test scaffolding + kill switch
+### Task 1: Test scaffolding + rolling cron shipped inactive (kill switch)
 
 **Files:**
 - Create: `~/odoo19/addons-hio/hio_automate_orders/tests/__init__.py`
 - Create: `~/odoo19/addons-hio/hio_automate_orders/tests/common.py`
 - Create: `~/odoo19/addons-hio/hio_automate_orders/tests/test_gate.py`
-- Modify: `~/odoo19/addons-hio/hio_automate_orders/models/hio_automate_orders.py` (add `_check_enabled`, call it in `action_validate` and `action_process`)
-- Modify: `~/odoo19/addons-hio/hio_automate_orders/__manifest__.py` (version `19.0.1.0.0` → `19.0.2.0.0`)
+- Create: `~/odoo19/addons-hio/hio_automate_orders/data/ir_cron.xml`
+- Modify: `~/odoo19/addons-hio/hio_automate_orders/models/hio_automate_orders.py` (add `cron_rolling_replay`)
+- Modify: `~/odoo19/addons-hio/hio_automate_orders/__manifest__.py` (version `19.0.1.0.0` → `19.0.2.0.0`, data entry)
 
 **Interfaces:**
-- Produces: `ReplayCase` (test base with `enable_automation()` and
-  `make_automation(date_from, date_to, **kw)` helpers);
-  `HioAutomateOrders._check_enabled()` raising `UserError` when the kill
-  switch is off. Later tasks' tests all build on `ReplayCase`.
+- Produces: `ReplayCase` (test base with `set_horizon()` and
+  `make_automation(days_ago_from, days_ago_to, **kw)` helpers); ir.cron
+  `hio_automate_orders.ir_cron_rolling_replay` (active=False, noupdate)
+  calling `model.cron_rolling_replay()` — the method builds/advances one
+  rolling automation over the horizon window (yesterday backwards, only
+  days no automation covers) and processes it. Later tasks' tests build
+  on `ReplayCase`.
 
 - [ ] **Step 1: Write the scaffolding and the failing tests**
 
@@ -72,14 +76,11 @@ from odoo.addons.hio_purchase_management.tests.common import TestHioPurchaseComm
 
 
 class ReplayCase(TestHioPurchaseCommon):
-    """Base for hio_automate_orders tests: kill switch + factory."""
+    """Base for hio_automate_orders tests."""
 
-    def enable_automation(self, horizon_days=None):
+    def set_horizon(self, horizon_days):
         self.env['ir.config_parameter'].sudo().set_param(
-            'hio_automate_orders.enabled', 'True')
-        if horizon_days is not None:
-            self.env['ir.config_parameter'].sudo().set_param(
-                'hio_automate_orders.gate_horizon_days', str(horizon_days))
+            'hio_automate_orders.gate_horizon_days', str(horizon_days))
 
     def make_automation(self, days_ago_from, days_ago_to, **kw):
         """Automation whose range is expressed relative to today, because
@@ -104,13 +105,12 @@ from .common import ReplayCase
 @tagged('post_install', '-at_install')
 class TestKillSwitch(ReplayCase):
 
-    def test_disabled_by_default(self):
-        auto = self.make_automation(3, 1)
-        with self.assertRaisesRegex(UserError, 'disabled'):
-            auto.action_validate()
+    def test_rolling_cron_ships_inactive(self):
+        cron = self.env.ref('hio_automate_orders.ir_cron_rolling_replay')
+        self.assertFalse(cron.active)
 
-    def test_enabled_validates(self):
-        self.enable_automation()
+    def test_validate_works_without_activation(self):
+        # manual/XML-RPC operation is always allowed (rehearsal needs it)
         auto = self.make_automation(3, 1)   # young days: gate-exempt (Task 2)
         auto.action_validate()
         self.assertEqual(len(auto.line_ids), 3)
@@ -118,37 +118,60 @@ class TestKillSwitch(ReplayCase):
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run the Odoo test command. Expected: `test_disabled_by_default` FAILS
-(no kill switch yet — validate proceeds); `test_enabled_validates` may
-fail on the gate (fixed by Task 2's age rule; if it fails here only for
-that reason, note it and continue — it is Task 2's red test).
+Run the Odoo test command. Expected: `test_rolling_cron_ships_inactive`
+ERRORS (no cron xml id yet); `test_validate_works_without_activation`
+may fail on the gate (fixed by Task 2's age rule; if it fails here only
+for that reason, note it and continue — it is Task 2's red test).
 
-- [ ] **Step 3: Implement the kill switch**
+- [ ] **Step 3: Implement the inactive cron**
 
-In `models/hio_automate_orders.py` (imports already include `_`,
-`UserError`):
+`data/ir_cron.xml`:
 
-```python
-    def _check_enabled(self):
-        enabled = self.env['ir.config_parameter'].sudo().get_param(
-            'hio_automate_orders.enabled')
-        if enabled != 'True':
-            raise UserError(_(
-                "Order automation is disabled (kill switch). Set the "
-                "system parameter 'hio_automate_orders.enabled' to 'True' "
-                "when you are ready to go."))
+```xml
+<odoo noupdate="1">
+    <record id="ir_cron_rolling_replay" model="ir.cron">
+        <field name="name">HIO: rolling order replay (daily)</field>
+        <field name="model_id" ref="model_hio_automate_orders"/>
+        <field name="code">model.cron_rolling_replay()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">days</field>
+        <field name="active" eval="False"/>
+    </record>
+</odoo>
 ```
 
-Call `self._check_enabled()` as the FIRST line of `action_validate` and
-`action_process` (after `self.ensure_one()`).
+In `models/hio_automate_orders.py`:
 
-In `__manifest__.py` set `'version': '19.0.2.0.0',`.
+```python
+    @api.model
+    def cron_rolling_replay(self):
+        """Daily rolling execution — THE automation the kill switch
+        governs; its cron ships inactive. Covers yesterday backwards
+        within the horizon, only days no automation already covers."""
+        from datetime import timedelta
+        yesterday = fields.Date.today() - timedelta(days=1)
+        start = yesterday  # Task 2 widens this to self._gate_cutoff()
+        covered = self.search([
+            ('date_to', '>=', start), ('date_from', '<=', yesterday)])
+        if covered:
+            start = max(start, max(covered.mapped('date_to'))
+                        + timedelta(days=1))
+        if start > yesterday:
+            return True
+        auto = self.create({'date_from': start, 'date_to': yesterday})
+        auto.action_validate()
+        auto.action_process()  # Task 4 swaps this to process_next_days
+        return True
+```
+
+Register the data file in `__manifest__.py` (`'data': [...,
+'data/ir_cron.xml']`) and set `'version': '19.0.2.0.0',`.
 
 - [ ] **Step 4: Run tests**
 
-Expected: `test_disabled_by_default` PASSES. (`test_enabled_validates`
-passes only after Task 2 — acceptable interim state if the old 100% gate
-blocks it; do NOT weaken anything to force it green here.)
+Expected: `test_rolling_cron_ships_inactive` PASSES.
+(`test_validate_works_without_activation` passes only after Task 2 —
+acceptable interim state; do NOT weaken anything to force it green.)
 
 - [ ] **Step 5: Commit**
 
@@ -185,25 +208,22 @@ class TestAgeBasedGate(ReplayCase):
         return self.make_automation(80, 78)
 
     def test_young_days_are_exempt(self):
-        self.enable_automation()
         auto = self.make_automation(3, 1)
         auto.action_validate()
         self.assertTrue(all(auto.line_ids.mapped('gate_exempt')))
 
     def test_old_days_without_reconciliation_block(self):
-        self.enable_automation()
         auto = self._old_range()
         with self.assertRaisesRegex(UserError, 'reconciliation'):
             auto.action_validate()
 
     def test_horizon_zero_gates_everything(self):
-        self.enable_automation(horizon_days=0)
+        self.set_horizon(0)
         auto = self.make_automation(3, 1)
         with self.assertRaisesRegex(UserError, 'reconciliation'):
             auto.action_validate()
 
     def test_old_days_pass_with_full_beverage_match(self):
-        self.enable_automation()
         auto = self._old_range()
         d = auto.date_from
         recon = self.create_monthly_reconciliation(
@@ -220,7 +240,6 @@ class TestAgeBasedGate(ReplayCase):
         self.assertFalse(auto.line_ids[0].gate_exempt)
 
     def test_empty_month_with_invoices_blocks(self):
-        self.enable_automation()
         auto = self._old_range()
         d = auto.date_from
         self.create_monthly_reconciliation(month=str(d.month), year=d.year)
@@ -278,7 +297,7 @@ inside (month ∩ range ∩ ≤cutoff), report it as
 `beverage_reconciliation_ok = True` with message
 `"All days inside the e-Fatura horizon — gate exempt (rolling mode)"`.
 
-Rework `action_validate`: after `_check_enabled` and the existing
+Rework `action_validate`: after the existing
 checks, create lines with the flag:
 
 ```python
@@ -333,7 +352,6 @@ from .common import ReplayCase
 class TestReplayDay(ReplayCase):
 
     def test_expense_invoice_creates_no_po(self):
-        self.enable_automation()
         auto = self.make_automation(3, 3)
         auto.action_validate()
         line = auto.line_ids[0]
@@ -345,7 +363,6 @@ class TestReplayDay(ReplayCase):
         self.assertEqual(line.po_count, 0)
 
     def test_dateless_invoice_reported_at_validate(self):
-        self.enable_automation()
         inv = self.create_ocr_invoice(
             partner_name='Test Beverage Supplier', invoice_type='beverage',
             origin='claude', status='matched',
@@ -429,7 +446,6 @@ from .common import ReplayCase
 class TestChunkedProcess(ReplayCase):
 
     def _validated(self, n_days=5):
-        self.enable_automation()
         auto = self.make_automation(n_days, 1)
         auto.action_validate()
         return auto
@@ -515,7 +531,6 @@ In `hio_automate_orders.py`:
         back, the line records the error and the automation stops in
         'error' until fixed + resumed."""
         self.ensure_one()
-        self._check_enabled()
         if not self.line_ids:
             self.action_validate()
         self.state = 'processing'
@@ -723,13 +738,11 @@ from .common import ReplayCase
 class TestGuards(ReplayCase):
 
     def test_overlapping_automations_refused(self):
-        self.enable_automation()
         self.make_automation(5, 1)
         with self.assertRaises(ValidationError):
             self.make_automation(3, 2)
 
     def test_done_automations_do_not_block(self):
-        self.enable_automation()
         a = self.make_automation(5, 4)
         a.state = 'done'
         self.make_automation(4, 3)   # touches a['date_to']? no: 4..3 vs 5..4 overlap on day 4
@@ -737,7 +750,6 @@ class TestGuards(ReplayCase):
 
     def test_so_backdated_to_import_date(self):
         self.env.company.backdate_for_sale_order = True
-        self.enable_automation()
         auto = self.make_automation(3, 3)
         auto.action_validate()
         line = auto.line_ids[0]
@@ -861,7 +873,6 @@ dropdb --if-exists test_replay && createdb -T holeinone_20260824 test_replay
 cd ~/odoo19 && venv/bin/python odoo/odoo-bin -c odoo.conf -d test_replay -u hio_automate_orders --stop-after-init --http-port=8075
 venv/bin/python odoo/odoo-bin shell -c odoo.conf -d test_replay --http-port=8075 <<'EOF'
 env['res.users'].browse(2).password = 'replay-rehearsal'
-env['ir.config_parameter'].sudo().set_param('hio_automate_orders.enabled', 'True')
 env['res.company'].search([]).write({'backdate_for_sale_order': True})
 env.cr.commit()
 EOF
@@ -871,8 +882,8 @@ EOF
 - [ ] **Step 2: Write and run the driver** — `replay_driver.py`
 authenticates on `http://localhost:8075` (`admin` login of the snapshot,
 password `replay-rehearsal`), then:
-1. negative test: automation over a 2025 week WITHOUT enabling → create
-   with kill switch param cleared → expect refusal; re-enable.
+1. kill-switch check: `ir.cron` `ir_cron_rolling_replay` is inactive on
+   the rehearsal DB (search_read) — the automation cannot self-run.
 2. gated path: 1-week window inside a 100%-beverage 2025 month (2025-02
    per snapshot data) → `action_validate` → loop
    `process_next_days(batch=2)` until `remaining == 0` or `error`; print
