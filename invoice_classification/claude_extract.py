@@ -25,12 +25,13 @@ PROMPT = (
 # resumo de IVA do talão, uma por taxa, com o nome que o Odoo emparelha.
 # Conjunto extensível: basta acrescentar a supplier_key aqui.
 MEAL_SUPPLIERS = {
-    'americansmash', 'anticapizzeria', 'apaisagem', 'bagga', 'beiramar',
-    'burgerking', 'butchers', 'dominos', 'eurolatina', 'goldenmarina',
-    'graziemille', 'gustozza', 'matchpoint', 'mcdonalds', 'mourapao',
+    'adomarinho', 'algarage', 'americansmash', 'anticapizzeria',
+    'apaisagem', 'azeitona', 'bagga', 'beiramar', 'burgerking', 'butchers',
+    'dominos', 'estrelaguia', 'eurolatina', 'goldenmarina', 'graziemille',
+    'gustozza', 'imperio', 'matchpoint', 'mcdonalds', 'mourapao', 'news',
     'osakasushi', 'pizzahut', 'prosaaromaticas', 'reichurrasco',
-    'sushimishi', 'sweetcup', 'tabernamodesto', 'tribulum', 'tuttapanna',
-    'zorba',
+    'spiraltopic', 'sushimishi', 'sweetcup', 'tabernamodesto', 'treebuto',
+    'tribulum', 'tuttapanna', 'zorba',
 }
 
 # Fornecedores cuja comida REVENDEMOS: a fatura tem de ficar totalmente
