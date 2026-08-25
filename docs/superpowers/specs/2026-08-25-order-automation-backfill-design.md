@@ -16,14 +16,25 @@ automation records, 0 SOs, 0 MOs, 1 test PO — while 281 daily sales
 imports (2025-02-15 → 2026-02-20, all draft) and 1 462 OCR invoices wait.
 102 BoMs exist; 1 has a key-product trigger. The module has no tests.
 
-## Owner decisions (2026-08-25)
+## Owner decisions (2026-08-25, amended after spec review)
 
-1. The month-level reconciliation gate (100% beverage matched for every
-   month in range) and the all-invoices-matched day check are **hard
-   insurance that all stock is loaded before executing** — they stay
-   exactly as strict. The work goes into making their inputs satisfiable
-   (mapping, recheck), never into weakening them.
-2. Every lifecycle step must be **operable over XML-RPC**, so the full
+1. The month-level reconciliation gate (100% beverage matched) is **hard
+   insurance that all stock is loaded before executing** — for the past.
+   It is **age-based**: a day older than the e-Fatura horizon (6 weeks,
+   configurable `hio_automate_orders.gate_horizon_days` = 42) can only be
+   processed when its month passes the 100% beverage gate. Days younger
+   than the horizon are **exempt** (Daily/Weekly rolling execution keeps
+   stock current); their insurance is the per-invoice QR buyer-NIF
+   safeguard already in `hio_purchase_management`, plus the
+   post-verification duty below. The all-invoices-of-the-day-matched
+   check stays for every day, gated or not.
+2. **Post-verification (rolling mode's insurance):** when a
+   rolling-processed month crosses the horizon, the reconciliation
+   recheck must reach 100% beverage. Anything the e-Fatura reveals as
+   missing is scanned and processed late — backdated by the installed
+   backdate module — with a compensating stock adjustment when a count
+   already absorbed the goods (backdate fixes dates, not quantities).
+3. Every lifecycle step must be **operable over XML-RPC**, so the full
    2025 replay can be dress-rehearsed on a snapshot copy before deploying.
 
 ## Fix list
@@ -46,17 +57,23 @@ imports (2025-02-15 → 2026-02-20, all draft) and 1 462 OCR invoices wait.
   — no O(n²) rewrites, readable over RPC.
 - **F3 — dating (backdate everywhere).** POs already inherit the invoice
   emission date. The sales leg must match: SO `date_order` = import date
-  (set in `_create_sales_order`, before confirm, so
-  `sh_sale_backdate` propagates), MOs dated the day, delivery
-  `date_done` the day. Company backdate toggles for sale/MRP verified ON
-  as part of rollout. Acceptance: after a rehearsal, no
-  SO/MO/picking/valuation layer dated at run time.
-- **F4 — gate stays; add the missing month guard.** Keep both hard checks
-  verbatim. Add one omission: the gate must also fail on months in range
-  with **zero reconciliation lines for a date that has invoices** (today a
-  month record missing entirely is caught, but an uploaded-empty month
-  passes). Prerequisites that make the gate satisfiable are sequenced in
-  Rollout, not coded around.
+  (set in `_create_sales_order` before confirm — standard Odoo resets
+  `date_order` to now in `_prepare_confirmation_values`; `sh_sale_backdate`
+  overrides that ONLY when the company toggle `backdate_for_sale_order`
+  is on — verified for purchase, still UNVERIFIED for sale/MRP), MOs
+  dated the day, delivery `date_done` the day. Verifying/enabling the
+  sale+MRP toggles is a rollout step and a rehearsal acceptance check:
+  no SO/MO/picking/valuation layer dated at run time.
+- **F4 — age-based insurance gate.** `action_validate` evaluates per
+  day-line against `cutoff = today − gate_horizon_days` (default 42):
+  days ≤ cutoff require their month at 100% beverage match **and** fail
+  on months with zero reconciliation lines while invoices exist for them
+  (today an uploaded-empty month passes); days > cutoff are exempt and
+  the automation records them as `gate_exempt` (visible per line, so the
+  post-verification duty has an audit trail). One automation may span the
+  cutoff: old days gated, young days exempt. The day-level
+  all-invoices-matched check applies to every day. Prerequisites that
+  make the gate satisfiable are sequenced in Rollout, not coded around.
 - **F5 — all sales imports of the day.** `_create_sales_order` drops
   `limit=1`: every `import.hio.sale` of the date is processed; more than
   one is logged, not skipped.
@@ -77,9 +94,21 @@ imports (2025-02-15 → 2026-02-20, all draft) and 1 462 OCR invoices wait.
   - `action_check_reconciliation` returns its report string instead of
     raising `UserError`.
 - **F9 — tests.** The module gets its first test suite: gate blocks on
-  incomplete month; day fails loudly on a non-matched invoice; PO/SO/MO/
-  delivery happy path on fixtures; F1 (wizard leftover ⇒ day error, no
-  state writes); F3 dates; F5 multiple imports; F7 overlap.
+  incomplete old month; young day exempt (age rule, both sides of the
+  cutoff in one automation); day fails loudly on a non-matched invoice;
+  PO/SO/MO/delivery happy path on fixtures; F1 (wizard leftover ⇒ day
+  error, no state writes); F3 dates; F5 multiple imports; F7 overlap;
+  F10 (expense invoice ⇒ no PO).
+- **F10 — category-aware PO step (found in spec review).** The replay's
+  `_process_purchase_orders` currently calls `action_process_invoice` on
+  EVERY matched invoice of the day — after the five-category change that
+  would turn expense restaurant receipts into purchase orders. It must
+  filter to the stock-flow categories (`beverage`, `makro`, `stock`,
+  `resale_food`); `expense` invoices only need their 'matched' status for
+  the day check (no document until the expense-bill design lands).
+  Additionally, invoices without `emission_date` are invisible to every
+  day-line — `action_validate` reports any such invoice in range instead
+  of silently never replaying it.
 
 ## Dress rehearsal (2025 on a snapshot copy — before any deploy)
 
@@ -90,15 +119,20 @@ imports (2025-02-15 → 2026-02-20, all draft) and 1 462 OCR invoices wait.
 2. Drive everything over XML-RPC with a driver script in the session
    scratchpad: create automation for a **1-week** 2025 window with 100%
    beverage months (2025-02…) → validate → loop `process_next_days` →
-   read logs/ledgers. Then a full month; then all satisfiable 2025.
+   read logs/ledgers. Then a full month; then all satisfiable 2025. Also
+   rehearse the **exempt path**: a recent window inside the horizon (the
+   snapshot has 2026-08 invoices; its sales imports stop at 2026-02, so
+   the SO leg is a no-op there — the PO leg and gate exemption are what's
+   under test), plus the negative test that the same days WOULD be gated
+   with the horizon set to 0.
 3. Acceptance checks (SQL, scripted):
    - integrity: every `done` stock move has move lines summing to its
      quantity; quants reconcile with the move ledger; no MO/move reached
      `done` outside Odoo's own methods (spot-check via valuation layers).
    - dating: all documents and `stock.valuation.layer`s dated inside the
      replay window.
-   - counts: 1 PO per processed invoice, SOs per import, shortage ledger
-     rows == forced negatives.
+   - counts: 1 PO per stock-flow invoice, ZERO POs from expense
+     invoices, SOs per import, shortage ledger rows == forced negatives.
    - gate: a range including 2025-01 (0% beverage) refuses to validate.
 4. Only after the rehearsal passes: deploy, run prerequisites, replay on
    prod with the same driver, chunked, month by month, stock count at the
@@ -124,3 +158,8 @@ safeguard; the PO leg of this module is then redundant for new days.
 - 2026-08-25: spec written after code+data study and owner rulings (hard
   gate = stock-loading insurance; XML-RPC operability for a 2025
   snapshot rehearsal before deploy).
+- 2026-08-25 (review): owner amended the gate to be age-based — exempt
+  inside the 6-week e-Fatura horizon (rolling Daily/Weekly execution),
+  enforced beyond it — with post-verification when months age past the
+  cutoff. Spec review also caught F10: the PO step must be
+  category-aware or expense receipts become POs.
