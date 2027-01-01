@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -248,16 +249,19 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
     return 'stored'
 
 
-def collect(cfg, mount_root, http=default_http, resolver=None):
+def collect(cfg, mount_root, http=default_http, resolver=None, clock=time.monotonic):
     """Write the photos Odoo is holding into the mounted Drive and tell it so.
 
     `resolver(remote_path)` answers (Drive id, md5 in Drive) or None. A photo
     whose bytes are not in Drive yet waits for a later run. A failure on one
     photo does not hold back the others; one to fetch the list propagates.
+    No photo is started once cfg['collect_seconds'] have passed since the call
+    began; those left are counted as waiting.
 
     Returns {'stored': int, 'waiting': int, 'failed': int}.
     """
-    resolver = resolver or odoo_send.resolve_drive_file
+    resolver = resolver or (lambda remote: odoo_send.resolve_drive_file(remote, timeout=10))
+    deadline = clock() + cfg.get('collect_seconds', 60)
     base = cfg['url'].rstrip('/') + '/hio/receiving/photos'
     result = {'stored': 0, 'waiting': 0, 'failed': 0}
     if not _mounted(mount_root):
@@ -271,7 +275,12 @@ def collect(cfg, mount_root, http=default_http, resolver=None):
     if not isinstance(photos, list):
         logger.error('receiving: no list of pending photos from Odoo (HTTP %s)', status)
         return result
-    for photo in photos:
+    for started, photo in enumerate(photos):
+        if clock() >= deadline:
+            left = len(photos) - started
+            logger.info('receiving: out of time, %s photo(s) left for the next run', left)
+            result['waiting'] += left
+            break
         try:
             outcome = _collect_one(cfg, mount_root, photo, base, http, resolver)
         except _NotMounted:

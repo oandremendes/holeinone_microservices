@@ -221,3 +221,33 @@ def test_a_photo_without_an_integer_id_fails_and_the_next_still_goes(tmp_path, c
            ['Rececao/2027/01/20270104_1032_Teofilo_7.jpg']
     assert odoo.downloads == 1 and list(odoo.stored) == [7]
     assert [r.levelname for r in caplog.records] == ['ERROR']
+
+
+THREE = [PHOTO, {**PHOTO, 'id': 8}, {**PHOTO, 'id': 9}]
+
+
+def test_no_photo_is_started_once_the_time_is_spent(tmp_path, caplog):
+    odoo = FakeOdoo(THREE, {7: JPEG, 8: JPEG, 9: JPEG})
+    clock = lambda: 1000.0 + (61 if odoo.downloads else 0)            # jumps during the first
+    with caplog.at_level('INFO'):
+        stats = receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: ('DRV', MD5), clock=clock)
+    assert stats == {'stored': 1, 'waiting': 2, 'failed': 0}           # the one started is finished
+    assert odoo.downloads == 1 and list(odoo.stored) == [7]
+    assert [r.levelname for r in caplog.records] == ['INFO']
+    assert '2 photo' in caplog.text and 'next run' in caplog.text
+
+
+def test_with_no_time_at_all_no_photo_is_started(tmp_path):
+    odoo = FakeOdoo(THREE, {7: JPEG, 8: JPEG, 9: JPEG})
+    stats = receiving.collect({**CFG, 'collect_seconds': 0}, tmp_path, http=odoo,
+                              resolver=lambda r: ('DRV', MD5), clock=lambda: 5.0)
+    assert stats == {'stored': 0, 'waiting': 3, 'failed': 0}
+    assert odoo.downloads == 0 and odoo.stored == {}
+
+
+def test_the_default_drive_lookup_is_short(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(receiving.odoo_send, 'resolve_drive_file',
+                        lambda remote, **kwargs: seen.append(kwargs) or ('DRV', MD5))
+    assert receiving.collect(CFG, tmp_path, http=FakeOdoo([PHOTO], {7: JPEG}))['stored'] == 1
+    assert seen == [{'timeout': 10}]

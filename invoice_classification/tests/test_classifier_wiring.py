@@ -117,25 +117,31 @@ def test_run_started_at_comes_from_the_script_or_from_the_clock():
 
 def test_receiving_is_not_touched_when_off(conn, monkeypatch):
     monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': False})
-    monkeypatch.setattr(receiving, 'report', lambda *a, **k: pytest.fail('called'))
-    classifier.receiving_step(conn, closing=True)
+    for name in ('report', 'collect', 'resolve_links'):
+        monkeypatch.setattr(receiving, name, lambda *a, **k: pytest.fail('called'))
+    classifier.receiving_report(conn, closing=True)
+    classifier.receiving_collect(conn)
 
 
-def test_the_three_steps_run_in_order_and_one_failing_does_not_stop_the_others(conn, monkeypatch, caplog, tmp_path):
-    cfg = {'enabled': True}
-    calls = []
-    monkeypatch.setattr(api_config, 'get_receiving', lambda: cfg)
-    def report(c, g, started, closing, **k):
-        calls.append(('report', closing)); raise OSError('odoo is down')
+def test_a_report_that_fails_is_logged_and_not_raised(conn, monkeypatch, caplog):
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    def report(*a, **k):
+        raise OSError('odoo is down')
     monkeypatch.setattr(receiving, 'report', report)
-    monkeypatch.setattr(receiving, 'collect', lambda g, root, **k: calls.append(('collect', root)))
-    monkeypatch.setattr(receiving, 'resolve_links', lambda c, g, **k: calls.append(('links',)))
-    classifier.receiving_step(conn, closing=True, mount_root=tmp_path)          # Review Focus 1: no exception
-    assert calls == [('report', True), ('collect', tmp_path), ('links',)]
+    classifier.receiving_report(conn, closing=False)                         # Review Focus 1: no exception
     assert 'receiving' in caplog.text and 'odoo is down' in caplog.text
-    calls.clear()
-    classifier.receiving_step(conn, closing=False, mount_root=tmp_path)
-    assert calls == [('report', False)]                                      # photos and links only at the end
+
+
+def test_a_collect_that_fails_does_not_stop_the_links(conn, monkeypatch, caplog, tmp_path):
+    calls = []
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    def collect(g, root, **k):
+        calls.append(('collect', root)); raise OSError('the drive is gone')
+    monkeypatch.setattr(receiving, 'collect', collect)
+    monkeypatch.setattr(receiving, 'resolve_links', lambda c, g, **k: calls.append(('links',)))
+    classifier.receiving_collect(conn, mount_root=tmp_path)
+    assert calls == [('collect', tmp_path), ('links',)]
+    assert 'receiving' in caplog.text and 'the drive is gone' in caplog.text
 
 
 def test_each_step_logs_its_result(conn, monkeypatch, caplog, tmp_path):
@@ -144,7 +150,8 @@ def test_each_step_logs_its_result(conn, monkeypatch, caplog, tmp_path):
     monkeypatch.setattr(receiving, 'collect', lambda *a, **k: {'stored': 0, 'waiting': 1, 'failed': 0})
     monkeypatch.setattr(receiving, 'resolve_links', lambda *a, **k: 3)
     caplog.set_level('INFO')
-    classifier.receiving_step(conn, closing=True, mount_root=tmp_path)
+    classifier.receiving_report(conn, closing=True)
+    classifier.receiving_collect(conn, mount_root=tmp_path)
     lines = [r.getMessage() for r in caplog.records]
     assert len(lines) == 3 and all(line.startswith('receiving:') for line in lines)
     assert "'reported': 2" in lines[0] and "'waiting': 1" in lines[1] and '3' in lines[2]
@@ -154,7 +161,8 @@ def test_settings_that_cannot_be_read_do_not_stop_the_run(conn, monkeypatch, cap
     def broken():
         raise AttributeError('receiving is not an object')
     monkeypatch.setattr(api_config, 'get_receiving', broken)
-    classifier.receiving_step(conn, closing=True)
+    classifier.receiving_report(conn, closing=True)
+    classifier.receiving_collect(conn)
     assert 'receiving:' in caplog.text
 
 
@@ -193,19 +201,38 @@ def test_a_dry_run_of_process_reports_nothing(monkeypatch, tmp_path):
     assert _run_process(monkeypatch, tmp_path, '--dry-run') == ['identify', 'drain']
 
 
-@pytest.mark.parametrize('dry_run, expected', [
-    (False, [('receiving', True), 'drain']),
-    (True, ['drain']),
-])
-def test_run_drain_does_receiving_before_extracting(monkeypatch, tmp_path, dry_run, expected):
+def _run_drain(monkeypatch, tmp_path, drain, **kwargs):
+    """run_drain with the feature on; the calls in the order they happened."""
     calls = []
     monkeypatch.setattr(classifier.Path, 'home', staticmethod(lambda: tmp_path))
     real_connect = state.connect
     monkeypatch.setattr(state, 'connect',
                         lambda p: real_connect(tmp_path / 'state.db'))
-    monkeypatch.setattr(classifier, 'receiving_step', lambda conn, closing, **k:
-                        calls.append(('receiving', closing)))
-    monkeypatch.setattr(classifier.pipeline, 'drain',
-                        lambda *a, **k: calls.append('drain') or {})
-    classifier.run_drain(dry_run=dry_run)
-    assert calls == expected
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    monkeypatch.setattr(receiving, 'report', lambda c, g, started, closing, **k:
+                        calls.append(('report', closing)))
+    monkeypatch.setattr(receiving, 'collect', lambda g, root, **k: calls.append(('collect', root)))
+    monkeypatch.setattr(receiving, 'resolve_links', lambda *a, **k: calls.append('links'))
+    monkeypatch.setattr(classifier.pipeline, 'drain', lambda *a, **k: drain(calls))
+    classifier.run_drain(**kwargs)
+    return calls
+
+
+def test_run_drain_reports_then_extracts_then_collects(monkeypatch, tmp_path):
+    calls = _run_drain(monkeypatch, tmp_path, lambda calls: calls.append('drain') or {})
+    assert calls == [('report', True), 'drain', ('collect', tmp_path / 'GoogleDrive'), 'links']
+
+
+def test_a_drain_that_raises_is_not_followed_by_collecting(monkeypatch, tmp_path):
+    seen = []
+    def broken(calls):
+        seen.append(calls)
+        raise RuntimeError('drain failed')
+    with pytest.raises(RuntimeError):
+        _run_drain(monkeypatch, tmp_path, broken)
+    assert seen == [[('report', True)]]
+
+
+def test_a_dry_run_of_drain_does_no_receiving(monkeypatch, tmp_path):
+    calls = _run_drain(monkeypatch, tmp_path, lambda calls: calls.append('drain') or {}, dry_run=True)
+    assert calls == ['drain']

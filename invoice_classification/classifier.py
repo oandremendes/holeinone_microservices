@@ -1521,35 +1521,48 @@ def run_started_at(environ=os.environ, now=None) -> str:
     return f'{now.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}'
 
 
-def receiving_step(conn, closing: bool, mount_root: Optional[Path] = None) -> None:
-    """The only way a run goes into the receiving part, which is never in the
-    way of the invoices: every failure is logged and swallowed.
-
-    Reports the scans to Odoo; at the closing of a run it also carries the
-    photos to Drive and looks up Drive links.
-    """
+def _receiving_cfg() -> Optional[dict]:
+    """The receiving part's settings; None when it is off or they cannot be read."""
     try:
         import api_config
-        import receiving
         cfg = api_config.get_receiving()
-        if not cfg['enabled']:
-            return
+        return cfg if cfg['enabled'] else None
     except Exception:
         logger.exception('receiving: the setup failed')
+        return None
+
+
+# receiving_report and receiving_collect are the only ways a run goes into the
+# receiving part, which is never in the way of the invoices: every failure is
+# logged and swallowed.
+
+def receiving_report(conn, closing: bool) -> None:
+    """Report the scans to Odoo."""
+    cfg = _receiving_cfg()
+    if cfg is None:
         return
     try:
+        import receiving
         result = receiving.report(conn, cfg, run_started_at(), closing)
         logger.info('receiving: report %s', result)
     except Exception:
         logger.exception('receiving: the report failed')
-    if not closing:
+
+
+def receiving_collect(conn, mount_root: Optional[Path] = None) -> None:
+    """Carry the photos to Drive and look up Drive links; slow, so only once the
+    invoices are done."""
+    cfg = _receiving_cfg()
+    if cfg is None:
         return
     try:
+        import receiving
         result = receiving.collect(cfg, mount_root or Path.home() / 'GoogleDrive')
         logger.info('receiving: photos %s', result)
     except Exception:
         logger.exception('receiving: collecting the photos failed')
     try:
+        import receiving
         found = receiving.resolve_links(conn, cfg)
         logger.info('receiving: Drive links found: %s', found)
     except Exception:
@@ -1573,8 +1586,10 @@ def run_drain(dry_run: bool = False) -> dict:
     dirs = pipeline.dirs_for_source(scansnap) if scansnap.is_dir() else None
     try:
         if not dry_run:
-            receiving_step(conn, closing=True)
+            receiving_report(conn, closing=True)
         stats = pipeline.drain(conn, dirs, api_config.get_odoo(), dry_run=dry_run)
+        if not dry_run:
+            receiving_collect(conn)
     finally:
         conn.close()
     logger.info(f"Drain: {stats}")
@@ -1779,7 +1794,7 @@ Default folder: invoices_example/
             conn = state.connect(Path(__file__).parent / 'state.db')
             # the new scans are reported before any slow extraction starts
             if not dry_run:
-                receiving_step(conn, closing=False)
+                receiving_report(conn, closing=False)
             if not no_drain:
                 # Phase B: drain the extraction/Odoo queue for this ScanSnap root
                 dirs_extra = _dirs_for_source(invoices_dir)

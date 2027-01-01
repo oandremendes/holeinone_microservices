@@ -1,3 +1,5 @@
+import pytest
+
 import api_config
 
 
@@ -23,7 +25,8 @@ def test_receiving_is_off_unless_turned_on_with_a_key():
     cfg = api_config.get_receiving({**base, 'receiving': {'enabled': True, 'api_key': 'K'}})
     assert cfg == {'enabled': True, 'url': 'https://odoo.example', 'api_key': 'K', 'folder': 'Rececao',
                    'drive_remote': 'gdrive:Rececao', 'scans_remote': 'gdrive:ScanSnap',
-                   'timezone': 'Europe/Lisbon', 'link_lookups': 3, 'days': 14}
+                   'timezone': 'Europe/Lisbon', 'link_lookups': 3, 'days': 14,
+                   'collect_seconds': 60}
 
 
 def test_receiving_settings_can_be_changed():
@@ -49,3 +52,15 @@ def test_receiving_url_and_key_lose_surrounding_whitespace():
     base = {'odoo': {'webhook_url': 'https://odoo.example\n'}}
     cfg = api_config.get_receiving({**base, 'receiving': {'enabled': True, 'url': '  ', 'api_key': '   '}})
     assert (cfg['url'], cfg['api_key'], cfg['enabled']) == ('https://odoo.example', None, False)
+
+
+@pytest.mark.parametrize('key', ['a\nb', 'a\r\nb', 'a\tb', 'a b', 'a\x00b', 'a\x7fb', 'chave\u2019', 'ch\u00e1ve'])
+def test_receiving_a_key_that_is_not_visible_ascii_counts_as_absent(key):
+    cfg = api_config.get_receiving({'receiving': {'enabled': True, 'api_key': key, 'url': 'https://odoo.example'}})
+    assert (cfg['enabled'], cfg['api_key']) == (False, None)
+
+
+@pytest.mark.parametrize('url', ['https://odoo .example', 'https://odoo\n.example', 'https://od\u00f3o.example'])
+def test_receiving_a_url_that_is_not_visible_ascii_counts_as_absent(url):
+    cfg = api_config.get_receiving({'receiving': {'enabled': True, 'api_key': 'K', 'url': url}})
+    assert (cfg['enabled'], cfg['url']) == (False, None)
