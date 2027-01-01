@@ -400,32 +400,52 @@ in request bodies today and ends up in Odoo's log.
 
 ### In the pipeline
 
-A new file, `receiving.py`. Everything in it is wrapped so that no failure
-of its own reaches the invoice run, and is off unless `config.json` has
-`receiving.enabled: true` with the new key.
+A new file, `receiving.py`. Every call into it from a run is wrapped so that
+no failure of its own reaches the invoice run, and it is off unless
+`config.json` has `receiving.enabled: true` with a usable address, the new
+key and a plain folder name. A setting that is unusable turns it off, with
+one warning that names the setting and never its value.
 
-1. **Report scans, right after identification and before any extraction.**
-   In `process`, after the folder's new PDFs are identified; in `drain`,
-   first thing. What is reported: rows of `files` that are not a duplicate
-   (`duplicate_of` empty) and whose reported content changed. "Changed" is
-   kept per row as a fingerprint of what was last sent (a new column), so a
-   row is sent again when its status, supplier or path changes. The papers
-   of a PDF come from `qr_codes`. Exact-copy duplicates have no row and are
-   not reported.
-2. **Close the run.** The `drain` step at the end of every run sends its
-   report, empty or not, marked as closing the run, with the time the run
-   started. `process_invoices.sh` notes that time when it starts and hands
-   it to each step.
-3. **Collect photos**, in `drain`, after the report. For each pending
-   photo: download, check the md5, write it to
-   `Rececao/AAAA/MM/AAAAMMDD_HHMM_Fornecedor_<id>.jpg`, resolve its Drive id
-   with the existing `resolve_drive_id`, and confirm to Odoo. If the id does
-   not resolve yet (rclone still uploading), the confirmation waits for the
-   next run; the file is not written twice.
-4. **Drive links of scans, as far as time allows.** The pipeline holds no
-   link for a scan until it sends a validated invoice. For the others it
-   looks one up for a few scans per run, with a short time limit, and
-   reports it. A scan without a link is shown in Odoo by its path.
+A run, in order:
+
+1. **Every folder's new PDFs are identified, and reported at once.** The
+   run script passes `--no-drain`, so nothing is extracted yet. What is
+   reported: rows of `files` that are not a duplicate (`duplicate_of` empty)
+   and whose reported content changed. "Changed" is kept per row as a
+   fingerprint of what was last sent (a new column), so a row is sent again
+   when its status, supplier, path or Drive link changes. The papers of a
+   PDF come from `qr_codes`. Exact-copy duplicates have no row and are not
+   reported.
+2. **The run is closed.** The `drain` step at the end of every run first
+   sends its report, empty or not, marked as closing the run, with the time
+   the run started. `process_invoices.sh` notes that time when it starts.
+3. **Extraction**, as before, now for every folder at once.
+4. **The photos are collected.** For each pending photo: download, check
+   the md5, write it to `Rececao/AAAA/MM/AAAAMMDD_HHMM_Fornecedor_<id>.jpg`,
+   ask Drive itself for the file's id and md5, and confirm to Odoo only when
+   Drive's md5 is the photo's. Until then (rclone still uploading) the
+   confirmation waits for the next run; the file is not written twice.
+5. **Drive links of a few scans** that Odoo cannot link by itself (held,
+   parked, unrecognised) are looked up and kept; the next report carries
+   them. The lookups rotate, so a scan that cannot be found does not keep
+   the others waiting.
+
+What keeps it out of the way and honest:
+
+- **Only the report runs before extraction.** It waits at most 10 seconds
+  for Odoo, sends at most 200 PDFs per request, and gives up after 20
+  refusals. Collecting photos has a time budget (60 seconds by default) and
+  runs after the invoices.
+- **A scan counts as reported only on Odoo's own answer**: status 200 with
+  `ok` true and the number of PDFs sent. Anything else marks nothing, and the
+  scan is sent again on the next run.
+- **A PDF Odoo refuses by name is set aside** and the rest are reported. It
+  is sent again only when it changes.
+- **Photos are written only to a real Drive.** The Drive must be a mount
+  point and hold the scans folder; otherwise nothing is fetched or written,
+  so a lost mount cannot leave files on the server's own disk.
+- **A supplier's name cannot place a file outside the photo folder**, and
+  the key is never logged.
 
 `Rececao/` is a folder of its own at the top of the same Drive, next to
 `ScanSnap/` and outside it. `ScanSnap/` is the scans' folder and stays
@@ -452,6 +472,12 @@ sent. Only scans from that moment on go to Odoo.
   supplier that day, and can answer two photos.
 - **A photo taken after the second shift's message** is in the next
   morning's.
+- **A scan the pipeline recognises as a duplicate** of one it already has is
+  not reported. A paper scanned again more than 7 days after its first scan
+  therefore does not answer a new photo, and a person resolves it.
+- **A very long extraction** (over about 25 minutes) delays the next run, so
+  papers scanned meanwhile can miss a shift message. That message then
+  starts with the warning that the pipeline has not reported.
 
 ### Order of building and of going live
 

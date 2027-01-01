@@ -547,3 +547,33 @@ def test_the_generated_run_script_marks_the_start_and_identifies_before_extracti
 - **Not deployed.** The VPS is the owner's: pull, `deploy.sh`, the `receiving` block in `config.json`, the key in Odoo.
 - **Not run against the real Drive.** Whether `rclone` resolves the id of a file just written under `Rececao/` within one or two runs is only known on the VPS.
 - **Part 3, the phone app**, is next.
+
+## Changed while building
+
+Decided by the controller during the build, each on a reviewer's or implementer's finding. Where
+they differ from the task text above, these are what was built. The design document's section
+"In the pipeline" was rewritten to match.
+
+- **Tests cannot reach real data.** `tests/conftest.py` lets the ledger be opened only inside
+  pytest's temporary folder and never reads settings from a real file. An existing test opened the
+  ledger next to the code, which the new migration would have changed.
+- **Task 4.** `default_http` does not follow redirects. A scan counts as reported only on status
+  200 with `ok` true and the number of PDFs sent. Reports go in requests of at most 200 PDFs, wait
+  at most 10 seconds, and stop after 20 refusals.
+- **Task 5.** A photo is confirmed only when Drive's own md5 for the file equals the photo's
+  (`odoo_send.resolve_drive_file`, one `rclone lsf --hash MD5 --format ih` call); the resolver
+  answers `(drive_id, md5)`. Nothing is fetched or written unless the Drive is a mount point and
+  holds `ScanSnap/`. The photo's id is taken as an integer. Collection has a time budget
+  (`collect_seconds`, 60).
+- **Task 6.** The link lookups rotate from run to run. A count below zero is zero.
+- **Task 7.** Two wrappers, not one: `receiving_report` (before extraction) and
+  `receiving_collect` (after it: photos, then links). A dry run calls neither. A failing step logs
+  one line with the error's type and text, no traceback.
+- **Settings.** `url` and `api_key` must be visible ASCII; `folder` a plain name; a number of the
+  wrong type falls back to its default; a `receiving.url` that is present but unusable turns the
+  feature off. One warning names the settings at fault, never a value.
+- **Task 8.** The live test runs only against a loopback address and cannot print its key. Its
+  resolver answers the md5 of the file `collect` wrote.
+
+Not built, noted for the owner: reporting duplicates with their status; a time budget for
+extraction; removing the stale checked-in `process_invoices.sh`.

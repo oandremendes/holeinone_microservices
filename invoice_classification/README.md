@@ -333,7 +333,7 @@ A new key can be made with `python3 -c 'import secrets; print(secrets.token_urls
    ```bash
    sudo python3 -m json.tool /home/invclassificator/invoice_classification/config.json > /dev/null && echo ok
    ```
-   The next run picks it up.
+   The next run picks it up. Turn it on within a day or two of deploying: the first report carries every scan recorded since the deploy (at most 14 days of them, 200 per request), so a long wait only makes that first report larger.
 4. The folder `Rececao/` appears at the top of the Drive with the first photo.
 5. Once the first photo is there, check **once** that Drive answers with an id and a checksum for it:
    ```bash
