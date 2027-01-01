@@ -270,7 +270,7 @@ Over XML-RPC, as the app's API user, on `hio.receiving.document`:
 | `app_today()` | | today's documents: id, time, supplier label, document number, state, employee name |
 | `app_identify(qr_raw)` | the text of a QR code | is it fiscal; NIF; supplier id and name if Odoo knows the NIF; type, number, date, total; whether this identity is already registered, when and by whom |
 | `app_suppliers()` | | id, name, NIF of the suppliers to pick from |
-| `app_register(vals)` | `employee_id`, `photo` (base64 JPEG), `client_uuid`, and either `qr_raw` or `partner_id`, plus `supplier_source` (`photo_qr`, `live_qr`, `manual`) | id, state, supplier label |
+| `app_register(vals)` | `employee_id`, `photo` (base64 JPEG), `client_uuid`, and either `qr_raw` or `partner_id` (one that `app_suppliers()` lists), plus `supplier_source` (`photo_qr`, `live_qr`, `manual`) | id, state, supplier label |
 
 - Odoo reads the QR code, not the app. There is then one reading of it,
   next to the pairing rules that depend on it.
@@ -304,7 +304,10 @@ pipeline's status, when the pipeline saw it, day, the document it is paired
 with.
 
 The supplier of a scanned paper is found by NIF against the partner's VAT
-number, digits only; failing that, through `import.ocr.match.partner`. Its
+number, digits only; failing that, through `import.ocr.match.partner`, with
+the name the pipeline gives the PDF. That name is the supplier of the PDF's
+first paper: it is used for a paper with no NIF or with the first paper's
+NIF, never for a paper that carries the NIF of another supplier. Its
 Drive link is the one the pipeline reported or, failing that, the
 `document_url` of the `import.ocr.invoice` with the same md5.
 
@@ -331,6 +334,10 @@ and the free scanned papers of the last 7 days:
 Two papers whose identities are known and different are never paired. A
 document whose QR code was read is never paired by rule 4. A pairing made by
 hand, and a resolved document, are never touched.
+
+Two scanned papers with the same identity are one paper scanned twice. Once
+one of them is paired, by any rule or by hand, the other can only be paired
+by rule 1.
 
 *By hand.* A person can give a document a scanned paper. That takes the
 paper from a document that got it automatically; it is refused when another
@@ -373,6 +380,10 @@ Digitalizacoes de hoje sem fornecedor: 1
   DD/MM HH:MM, N photos are not collected, and the list below may be wrong.
   In that case it is sent even with nothing waiting, as long as photos are
   uncollected.
+- If the pipeline does report but photos are still in Odoo an hour after
+  they were taken, a last line counts them (`Fotos por recolher ha mais de 1
+  hora: N`). It too is sent with nothing waiting. Without it, a pipeline that
+  reports scans and fails to collect would fill the database unnoticed.
 - When `hio_messaging` holds automatic messages (bar closed), nothing is
   sent; the documents are in the next shift's message.
 
@@ -381,7 +392,9 @@ with the photo (from Odoo while it waits, the Drive link after), the paired
 scan and its link or path, **Marcar como resolvido** (a note is required),
 **Reabrir**, and pairing by hand with a scanned paper. A list of scanned papers, for
 looking up the unpaired. The screens are read by those who read the imported
-invoices; changing anything in them is for purchase managers.
+invoices. Purchase managers may change documents (resolve, reopen, pair by
+hand) and nothing else: nobody creates a document or creates, changes or
+deletes a scanned paper through Odoo's screens or its generic API.
 
 ### What the pipeline asks Odoo
 
@@ -393,7 +406,7 @@ in request bodies today and ends up in Odoo's log.
 
 | Request | Purpose |
 |---|---|
-| `POST /hio/receiving/scans` | Report PDFs. For each: `md5, supplier_key, id_source, status, file_name, path, seen_at`, the Drive link when known, and its papers, each `nif, atcud, doc_ref, doc_type, doc_date`. Also the time the run started, and whether this closes the run's reporting. Reporting a PDF again updates it, except the time it was first seen. A date Odoo cannot read is kept empty; any other unreadable value refuses the whole report, and the answer names the PDF at fault. An empty list is a valid report. |
+| `POST /hio/receiving/scans` | Report PDFs. For each: `md5, supplier_key, id_source, status, file_name, path, seen_at`, the Drive link when known, and its papers, each `nif, atcud, doc_ref, doc_type, doc_date`. Also the time the run started, and whether this closes the run's reporting. Reporting a PDF again updates it, except the time it was first seen, and removes the papers it no longer lists. A date Odoo cannot read is kept empty; any other unreadable value refuses the whole report, and the answer names the PDF at fault. An empty list is a valid report. |
 | `GET /hio/receiving/photos/pending` | The documents whose photo is still in Odoo: id, time, supplier label, md5, size. |
 | `GET /hio/receiving/photos/<id>` | The JPEG. |
 | `POST /hio/receiving/photos/<id>/stored` | `md5`, Drive link, path. Odoo empties its column only if the md5 equals its own. |
@@ -469,7 +482,8 @@ sent. Only scans from that moment on go to Odoo.
   supplier later corrected in QA_Faturas does not reach the pipeline's
   ledger, so it does not reach Odoo either.
 - **A paper with no code scanned twice** counts as two scans of that
-  supplier that day, and can answer two photos.
+  supplier that day, and can answer two photos. With a code, the two scans
+  are one paper.
 - **A photo taken after the second shift's message** is in the next
   morning's.
 - **A scan the pipeline recognises as a duplicate** of one it already has is
