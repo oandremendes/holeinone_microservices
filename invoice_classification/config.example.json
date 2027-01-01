@@ -16,5 +16,10 @@
     "webhook_url": "https://YOUR_ODOO_HOST",
     "api_key": "YOUR_ODOO_WEBHOOK_KEY",
     "drive_remote": "gdrive:ScanSnap"
+  },
+  "receiving": {
+    "enabled": false,
+    "api_key": "YOUR_RECEIVING_KEY",
+    "folder": "Rececao"
   }
 }

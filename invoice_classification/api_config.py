@@ -154,6 +154,28 @@ def get_odoo(config=None):
             'drive_remote': cfg.get('drive_remote', 'gdrive:ScanSnap')}
 
 
+def get_receiving(config=None):
+    """Get the receiving part's configuration with defaults.
+
+    Off unless receiving.enabled is true and there is both a URL and a key.
+    """
+    config = config if config is not None else _load_config()
+    cfg = config.get('receiving', {})
+    odoo = get_odoo(config)
+    url = cfg.get('url') or odoo['webhook_url'] or None
+    api_key = cfg.get('api_key') or None
+    folder = cfg.get('folder', 'Rececao')
+    return {'enabled': bool(cfg.get('enabled') is True and url and api_key),
+            'url': url,
+            'api_key': api_key,
+            'folder': folder,
+            'drive_remote': cfg.get('drive_remote', 'gdrive:' + folder),
+            'scans_remote': odoo['drive_remote'],
+            'timezone': cfg.get('timezone', 'Europe/Lisbon'),
+            'link_lookups': cfg.get('link_lookups', 3),
+            'days': cfg.get('days', 14)}
+
+
 def legacy_apis_enabled(config=None):
     """Check if legacy APIs are enabled in configuration."""
     cfg = config if config is not None else _load_config()

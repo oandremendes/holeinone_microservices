@@ -12,3 +12,31 @@ def test_defaults_from_empty_config():
 def test_legacy_flag_reads_config():
     assert api_config.legacy_apis_enabled(
         config={'legacy_apis': {'enabled': True}}) is True
+
+
+def test_receiving_is_off_unless_turned_on_with_a_key():
+    base = {'odoo': {'webhook_url': 'https://odoo.example', 'api_key': 'OLD', 'drive_remote': 'gdrive:ScanSnap'}}
+    assert api_config.get_receiving({})['enabled'] is False
+    assert api_config.get_receiving(base)['enabled'] is False
+    assert api_config.get_receiving({**base, 'receiving': {'enabled': True}})['enabled'] is False      # no key
+    assert api_config.get_receiving({'receiving': {'enabled': True, 'api_key': 'K'}})['enabled'] is False  # no url
+    cfg = api_config.get_receiving({**base, 'receiving': {'enabled': True, 'api_key': 'K'}})
+    assert cfg == {'enabled': True, 'url': 'https://odoo.example', 'api_key': 'K', 'folder': 'Rececao',
+                   'drive_remote': 'gdrive:Rececao', 'scans_remote': 'gdrive:ScanSnap',
+                   'timezone': 'Europe/Lisbon', 'link_lookups': 3, 'days': 14}
+
+
+def test_receiving_settings_can_be_changed():
+    cfg = api_config.get_receiving({'receiving': {'enabled': True, 'api_key': 'K', 'url': 'https://o2.example/',
+                                                  'folder': 'Fotos', 'link_lookups': 0}})
+    assert (cfg['url'], cfg['folder'], cfg['drive_remote'], cfg['link_lookups']) == \
+           ('https://o2.example/', 'Fotos', 'gdrive:Fotos', 0)
+
+
+def test_receiving_empty_url_or_key_counts_as_absent():
+    base = {'odoo': {'webhook_url': 'https://odoo.example'}}
+    cfg = api_config.get_receiving({**base, 'receiving': {'enabled': True, 'url': '', 'api_key': ''}})
+    assert (cfg['url'], cfg['api_key'], cfg['enabled']) == ('https://odoo.example', None, False)
+    cfg = api_config.get_receiving({'odoo': {'webhook_url': ''},
+                                    'receiving': {'enabled': True, 'api_key': 'K'}})
+    assert (cfg['url'], cfg['enabled']) == (None, False)
