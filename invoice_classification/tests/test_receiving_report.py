@@ -1,7 +1,9 @@
+import email.message
 import io
 import json
 import urllib.error
 import urllib.request
+import urllib.response
 from datetime import timedelta
 
 import pytest
@@ -160,6 +162,7 @@ def test_a_network_failure_leaves_the_ledger_alone(conn):             # Review F
 
 def many(conn, count):
     """That many scans; their md5s in the order they are sent."""
+    conn.execute('PRAGMA synchronous=OFF')                        # hundreds of commits
     md5s = [f'{n:032x}' for n in range(count)]
     for md5 in md5s:
         scan(conn, md5)
@@ -264,3 +267,18 @@ def test_default_http_does_not_follow_a_redirect():
     # page would mark scans as reported.
     handler = receiving._NoRedirect()
     assert handler.redirect_request(None, None, 302, 'Found', {}, 'https://elsewhere.example/') is None
+
+
+def test_default_http_makes_one_request_and_returns_the_redirect(monkeypatch):
+    asked = []
+    def answer(handler, req):
+        asked.append((req.get_method(), req.full_url))
+        headers = email.message.Message()
+        headers['Location'] = 'https://elsewhere.example/login'
+        response = urllib.response.addinfourl(io.BytesIO(b'moved'), headers, req.full_url, 302)
+        response.msg = 'Found'
+        return response
+    monkeypatch.setattr(urllib.request.HTTPSHandler, 'https_open', answer)
+    monkeypatch.setattr(urllib.request.HTTPHandler, 'http_open', answer)
+    assert receiving.default_http('POST', 'https://odoo.example/x', {'X-API-Key': 'K'}, b'{}') == (302, b'moved')
+    assert asked == [('POST', 'https://odoo.example/x')]

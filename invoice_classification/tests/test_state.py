@@ -1,3 +1,7 @@
+import sqlite3
+
+import pytest
+
 import state
 
 
@@ -78,6 +82,35 @@ def test_migration_marks_what_was_already_there(tmp_path):          # Review Foc
     conn.close()
     conn = state.connect(tmp_path / 's.db')                          # a second start changes nothing
     assert [r['id'] for r in state.receiving_candidates(conn, '2000-01-01')] == [fid]
+    conn.close()
+
+
+def test_migration_is_all_or_nothing(tmp_path, monkeypatch):
+    # columns without the mark would send Odoo the whole history
+    _old_ledger(tmp_path / 's.db')
+    opened = []
+    real_connect = sqlite3.connect
+
+    def refusing_the_mark(path):
+        conn = real_connect(path)
+        conn.set_authorizer(lambda action, table, *rest: sqlite3.SQLITE_DENY
+                            if (action, table) == (sqlite3.SQLITE_UPDATE, 'files') else sqlite3.SQLITE_OK)
+        opened.append(conn)
+        return conn
+    with monkeypatch.context() as broken:
+        broken.setattr(sqlite3, 'connect', refusing_the_mark)
+        with pytest.raises(sqlite3.DatabaseError, match='not authorized|prohibited'):
+            state.connect(tmp_path / 's.db')
+    opened[0].close()
+
+    conn = real_connect(tmp_path / 's.db')
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(files)')}
+    conn.close()
+    assert 'md5' in columns and not columns & {'receiving_sent', 'receiving_drive_id'}
+
+    conn = state.connect(tmp_path / 's.db')
+    assert [(r['receiving_sent'], r['receiving_drive_id']) for r in conn.execute("SELECT * FROM files")] == \
+           [('before', None)] * 2
     conn.close()
 
 
