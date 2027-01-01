@@ -114,6 +114,19 @@ def _error_text(raw):
         return ''
 
 
+def _accepted(status, raw, sent):
+    """Whether Odoo says it took the `sent` PDFs of a request. The status is not
+    enough: a proxy or another server can answer 200 to anything."""
+    if status != 200:
+        return False
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        return False
+    return (isinstance(answer, dict) and answer.get('ok') is True
+            and type(answer.get('pdfs')) is int and answer['pdfs'] == sent)
+
+
 def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
     """Send Odoo the scans that are new or changed; a closing report goes even
     when there is none. A PDF that Odoo cannot read is set aside until it
@@ -129,16 +142,17 @@ def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
         body = {'run_started_at': run_started_at, 'closing': closing,
                 'pdfs': [payload for _, payload in rows.values()]}
         status, raw = http('POST', url, headers, json.dumps(body).encode())
-        if status == 200:
+        if _accepted(status, raw, len(rows)):
             for row, payload in rows.values():
                 state.set_receiving_sent(conn, row['id'], fingerprint(payload))
             result['reported'] = len(rows)
             break
-        error = _error_text(raw) if status == 400 else ''
-        named = re.match(r'pdf (\w+):', error)
+        error = _error_text(raw)
+        named = re.match(r'pdf (\w+):', error) if status == 400 else None
         if not named or named[1] not in rows:
-            logger.error('receiving: Odoo did not accept the scan report (HTTP %s) %s',
-                         status, error)
+            logger.error('receiving: Odoo did not accept the scan report (HTTP %s), '
+                         'the answer was not the expected one: %s',
+                         status, error or 'no error text')
             result['ok'] = False
             break
         row, payload = rows.pop(named[1])

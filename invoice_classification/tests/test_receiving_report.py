@@ -107,6 +107,32 @@ def test_any_other_answer_marks_nothing(conn):                        # Review F
     assert conn.execute("SELECT receiving_sent FROM files WHERE id=?", (fid,)).fetchone()[0] is None
 
 
+@pytest.mark.parametrize('body', [
+    b'<html>maintenance</html>', b'{"error": "nope"}', b'', b'[]', b'null', b'{"ok": true}',
+    b'{"ok": true, "pdfs": 0}', b'{"ok": true, "pdfs": 2}', b'{"ok": true, "pdfs": true}',
+    b'{"ok": 1, "pdfs": 1}', b'{"ok": false, "pdfs": 1}'])
+def test_a_200_that_is_not_odoos_acceptance_marks_nothing(conn, caplog, body):
+    fid = scan(conn, 'a' * 32)
+    asked = []
+    def http(*a):
+        asked.append(a)
+        return 200, body
+    assert receiving.report(conn, CFG, RUN, True, http=http, now=NOW) == {'reported': 0, 'refused': 0, 'ok': False}
+    assert len(asked) == 1
+    assert conn.execute("SELECT receiving_sent FROM files WHERE id=?", (fid,)).fetchone()[0] is None
+    assert [r.levelname for r in caplog.records] == ['ERROR']
+    assert 'HTTP 200' in caplog.text and 'not the expected' in caplog.text
+    assert 'maintenance' not in caplog.text and '"pdfs"' not in caplog.text
+    assert ('nope' in caplog.text) == (b'nope' in body)               # Odoo's own error text only
+
+
+def test_the_right_answer_marks_the_scan(conn):
+    fid = scan(conn, 'a' * 32)
+    http = lambda *a: (200, b'{"ok": true, "pdfs": 1}')
+    assert receiving.report(conn, CFG, RUN, True, http=http, now=NOW) == {'reported': 1, 'refused': 0, 'ok': True}
+    assert conn.execute("SELECT receiving_sent FROM files WHERE id=?", (fid,)).fetchone()[0]
+
+
 def test_a_400_that_names_no_sent_pdf_is_logged_with_its_text(conn, caplog):
     scan(conn, 'a' * 32)
     for error in ('the body must be a JSON object', 'pdf ' + 'f' * 32 + ': not one that was sent'):

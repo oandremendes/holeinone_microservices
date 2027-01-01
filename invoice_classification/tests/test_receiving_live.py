@@ -1,8 +1,9 @@
 """receiving.py against a real Odoo with hio_receiving installed, never in a
 normal run: it needs HIO_RECEIVING_LIVE_URL and HIO_RECEIVING_LIVE_KEY.
 
-Point it at a test database only. The scan it reports stays there, and every
-photo Odoo is holding is collected into a temporary folder and released.
+The scan it reports stays there, and every photo Odoo is holding is collected
+into a temporary folder and released, which makes Odoo drop its copy. So it runs
+only against an Odoo on this machine (a loopback address), with a test database.
 """
 import hashlib
 import json
@@ -10,6 +11,7 @@ import logging
 import os
 import traceback
 import uuid
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -31,6 +33,19 @@ KEY = _Secret(os.environ.get('HIO_RECEIVING_LIVE_KEY', '').strip())
 
 if not (URL and KEY):
     pytest.skip('HIO_RECEIVING_LIVE_URL and HIO_RECEIVING_LIVE_KEY are not set',
+                allow_module_level=True)
+
+
+def _on_this_machine(url):
+    try:
+        return urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+    except ValueError:
+        return False
+
+
+if not _on_this_machine(URL):
+    pytest.skip('the host of HIO_RECEIVING_LIVE_URL is not a loopback address: this test makes '
+                'Odoo drop the photos it holds, so it never runs against a remote one',
                 allow_module_level=True)
 
 RUN = '2027-01-01T12:00:00Z'
