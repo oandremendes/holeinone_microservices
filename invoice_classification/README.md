@@ -249,7 +249,7 @@ review queue), and `APPROVED/` is the return channel for human decisions.
 
 ## Receção: scans reported to Odoo, photos carried to Drive
 
-- Every scan the pipeline sees is reported to Odoo, which checks it against the photo taken when the paper arrived.
+- Every scan the pipeline sees is reported to Odoo, which checks it against the photo taken when the paper arrived. A scan the pipeline recognises as a duplicate of one it already has is not reported again.
 - The photos Odoo is holding are copied into Google Drive, under `Rececao/<year>/<month>/`.
 - Odoo lets go of a photo only once Drive holds the very same file.
 - It is **off** unless `config.json` turns it on; off, it does nothing and logs nothing.
@@ -297,6 +297,10 @@ A new key can be made with `python3 -c 'import secrets; print(secrets.token_urls
    ```bash
    sudo nano /home/invclassificator/invoice_classification/config.json
    ```
+   Then check that the file is still valid JSON, because a syntax error makes the pipeline read no settings at all, the invoice ones included, without an error:
+   ```bash
+   sudo python3 -m json.tool /home/invclassificator/invoice_classification/config.json > /dev/null && echo ok
+   ```
    The next run picks it up.
 4. The folder `Rececao/` appears at the top of the Drive with the first photo.
 5. Once the first photo is there, check **once** that Drive answers with an id and a checksum for it:
@@ -335,6 +339,7 @@ receiving: Drive links found: 0
 
 - **report**: `reported` scans Odoo took, `refused` scans it could not read, `ok` false if the report did not get through. A report with `reported: 0` from a scan folder sends nothing, so it says nothing about Odoo; the closing report is always sent.
 - **photos**: `stored` are in Drive and released by Odoo; `waiting` are not in Drive yet, or ran out of time, and go on a later run; `failed` have an error line above.
+- If the photos line keeps showing `waiting` run after run with no error line, the photo has been written but Drive does not report it yet, or reports no checksum: do the `rclone lsf` check under Deploying.
 
 | Line | Meaning | What to do |
 |------|---------|------------|

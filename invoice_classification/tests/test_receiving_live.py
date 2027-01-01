@@ -6,7 +6,9 @@ photo Odoo is holding is collected into a temporary folder and released.
 """
 import hashlib
 import json
+import logging
 import os
+import traceback
 import uuid
 
 import pytest
@@ -15,8 +17,16 @@ import api_config
 import receiving
 import state
 
+class _Secret(str):
+    """The key, kept out of the arguments and locals pytest prints in a traceback."""
+
+    def __repr__(self):
+        return "'<key>'"
+
+
 URL = os.environ.get('HIO_RECEIVING_LIVE_URL')
-KEY = os.environ.get('HIO_RECEIVING_LIVE_KEY')
+# never held as a plain str: pytest prints the arguments of a frame that fails
+KEY = _Secret(os.environ.get('HIO_RECEIVING_LIVE_KEY', ''))
 
 if not (URL and KEY):
     pytest.skip('HIO_RECEIVING_LIVE_URL and HIO_RECEIVING_LIVE_KEY are not set',
@@ -25,19 +35,46 @@ if not (URL and KEY):
 RUN = '2027-01-01T12:00:00Z'
 
 
-class _Secret(str):
-    """The key, kept out of the arguments pytest prints in a traceback."""
-
-    def __repr__(self):
-        return "'<key>'"
-
-
 def _config(key):
     cfg = api_config.get_receiving(
         {'receiving': {'enabled': True, 'url': URL, 'api_key': key}})
+    # get_receiving's strip() gives back a plain str: wrap it again before anything can fail
+    if cfg['api_key']:
+        cfg['api_key'] = _Secret(cfg['api_key'])
     assert cfg['enabled'], 'the URL or the key has blanks or non-ASCII characters'
-    cfg['api_key'] = _Secret(cfg['api_key'])
     return cfg
+
+
+def safe_http(method, url, headers, body=None):
+    """receiving.default_http, failing with the kind of error only: the frames
+    of http.client, and some of its messages, carry the headers as plain bytes."""
+    try:
+        return receiving.default_http(method, url, headers, body)
+    except Exception as err:
+        raise ConnectionError(f'{method} failed: {type(err).__name__}') from None
+
+
+@pytest.fixture(autouse=True)
+def leaks():
+    """The loggers that wrote the key. It is blanked in the record itself, since
+    pytest prints the captured logs of a test that fails."""
+    found = []
+    make = logging.getLogRecordFactory()
+
+    def redacting(*args, **kwargs):
+        record = make(*args, **kwargs)
+        text = record.getMessage()
+        if record.exc_info:
+            text += '\n' + ''.join(traceback.format_exception(*record.exc_info))
+        if KEY in text:
+            found.append(record.name)
+            record.msg, record.args = text.replace(KEY, '<key>'), ()
+            record.exc_info = record.exc_text = None
+        return record
+
+    logging.setLogRecordFactory(redacting)
+    yield found
+    logging.setLogRecordFactory(make)
 
 
 @pytest.fixture
@@ -66,13 +103,13 @@ def in_drive(cfg, mount):
 
 
 class Counting:
-    """receiving.default_http, remembering what was asked and answered."""
+    """safe_http, remembering what was asked and answered."""
 
     def __init__(self):
         self.calls = []
 
     def __call__(self, method, url, headers, body=None):
-        status, raw = receiving.default_http(method, url, headers, body)
+        status, raw = safe_http(method, url, headers, body)
         self.calls.append((method, status))
         return status, raw
 
@@ -90,24 +127,26 @@ def new_scan(conn, tmp_path):
 
 
 def pending(cfg):
-    status, raw = receiving.default_http(
+    status, raw = safe_http(
         'GET', cfg['url'].rstrip('/') + '/hio/receiving/photos/pending',
         {'X-API-Key': cfg['api_key']})
     assert status == 200
     return json.loads(raw)['photos']
 
 
-def test_a_wrong_key_is_refused(conn, tmp_path, mount, caplog):
+def test_a_wrong_key_is_refused(conn, tmp_path, mount, caplog, leaks):
     wrong = _config('wrong-' + uuid.uuid4().hex)
     new_scan(conn, tmp_path)
 
-    result = receiving.report(conn, wrong, RUN, closing=True)
+    result = receiving.report(conn, wrong, RUN, closing=True, http=safe_http)
+    assert not leaks, 'the key was logged'
     assert result == {'reported': 0, 'refused': 0, 'ok': False}
-    counts = receiving.collect(wrong, mount, resolver=in_drive(wrong, mount))
+    counts = receiving.collect(wrong, mount, http=safe_http,
+                               resolver=in_drive(wrong, mount))
+    assert not leaks, 'the key was logged'
     assert counts == {'stored': 0, 'waiting': 0, 'failed': 0}
 
     assert caplog.text.count('HTTP 403') == 2
-    assert KEY not in caplog.text
 
 
 def test_a_scan_is_reported_once(conn, tmp_path, cfg):
@@ -128,11 +167,11 @@ def test_a_closing_report_with_nothing_to_send_is_accepted(conn, cfg):
     assert http.calls == [('POST', 200)]
 
 
-def test_the_photos_odoo_holds_are_carried_to_the_drive(cfg, mount, caplog):
+def test_the_photos_odoo_holds_are_carried_to_the_drive(cfg, mount, leaks):
     held = pending(cfg)
     resolver = in_drive(cfg, mount)
 
-    first = receiving.collect(cfg, mount, resolver=resolver)
+    first = receiving.collect(cfg, mount, http=safe_http, resolver=resolver)
     print(f'\nheld: {len(held)}; first collect: {first}')
     assert first == {'stored': len(held), 'waiting': 0, 'failed': 0}
     written = {hashlib.md5(f.read_bytes()).hexdigest()
@@ -140,7 +179,7 @@ def test_the_photos_odoo_holds_are_carried_to_the_drive(cfg, mount, caplog):
     assert written == {photo['md5'] for photo in held}
 
     assert pending(cfg) == []
-    second = receiving.collect(cfg, mount, resolver=resolver)
+    second = receiving.collect(cfg, mount, http=safe_http, resolver=resolver)
     print(f'second collect: {second}')
     assert second == {'stored': 0, 'waiting': 0, 'failed': 0}
-    assert KEY not in caplog.text
+    assert not leaks, 'the key was logged'
