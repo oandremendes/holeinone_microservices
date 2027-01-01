@@ -1,16 +1,20 @@
 """Rececao: tell Odoo about every scan the pipeline sees, so that it can check
-each against the photo taken when the paper arrived.
+each against the photo taken when the paper arrived, and carry those photos from
+Odoo to Drive.
 
 Standalone, like odoo_send: the I/O (HTTP, clock) is injectable.
 """
 import hashlib
 import json
 import logging
+import os
 import re
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import odoo_send
 import qr
@@ -121,11 +125,98 @@ def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
         error = _error_text(raw) if status == 400 else ''
         named = re.match(r'pdf (\w+):', error)
         if not named or named[1] not in rows:
-            logger.error('receiving: Odoo did not accept the scan report (HTTP %s)', status)
+            logger.error('receiving: Odoo did not accept the scan report (HTTP %s) %s',
+                         status, error)
             result['ok'] = False
             break
         row, payload = rows.pop(named[1])
         logger.error('receiving: Odoo refused %s: %s', payload['file_name'], error)
         state.set_receiving_sent(conn, row['id'], 'refused:' + fingerprint(payload))
         result['refused'] += 1
+    return result
+
+
+def photo_name(photo, tz):
+    """(year, month, file name) of a pending photo, dated in the timezone `tz`."""
+    taken = datetime.fromisoformat(photo['taken_at'].replace('Z', '+00:00')).astimezone(tz)
+    plain = ''.join(c for c in unicodedata.normalize('NFKD', photo['supplier'] or '')
+                    if not unicodedata.combining(c))
+    supplier = re.sub(r'[^A-Za-z0-9]+', '_', plain).strip('_')[:40] or 'Sem_fornecedor'
+    return (f'{taken:%Y}', f'{taken:%m}',
+            f'{taken:%Y%m%d_%H%M}_{supplier}_{photo["id"]}.jpg')
+
+
+def _md5(data):
+    return hashlib.md5(data).hexdigest()
+
+
+def _write(file, data):
+    """Through a temporary name beside it, so that the file is never half there."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = file.with_name(file.name + '.tmp')
+    try:
+        temporary.write_bytes(data)
+        os.replace(temporary, file)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _collect_one(cfg, mount_root, photo, base, http, resolver):
+    """Carry one photo to Drive; 'stored', 'waiting' or 'failed'."""
+    year, month, name = photo_name(photo, ZoneInfo(cfg['timezone']))
+    path = f'{cfg["folder"]}/{year}/{month}/{name}'
+    file = Path(mount_root) / path
+    url = f'{base}/{photo["id"]}'
+    headers = {'X-API-Key': cfg['api_key']}
+    if not (file.is_file() and _md5(file.read_bytes()) == photo['md5']):
+        status, data = http('GET', url, headers)
+        if status != 200:
+            logger.error('receiving: photo %s could not be fetched (HTTP %s)', photo['id'], status)
+            return 'failed'
+        if _md5(data) != photo['md5']:
+            logger.error('receiving: photo %s arrived with another checksum', photo['id'])
+            return 'failed'
+        _write(file, data)
+    # Odoo drops its copy on this checksum: it has to be that of the file
+    md5 = _md5(file.read_bytes())
+    drive_id = resolver(f'{cfg["drive_remote"]}/{year}/{month}/{name}')
+    if drive_id is None:
+        return 'waiting'
+    body = {'md5': md5, 'drive_url': odoo_send.drive_preview_url(drive_id), 'path': path}
+    status, _ = http('POST', url + '/stored',
+                     {**headers, 'Content-Type': 'application/json'}, json.dumps(body).encode())
+    if status != 200:
+        logger.error('receiving: Odoo did not confirm photo %s (HTTP %s)', photo['id'], status)
+        return 'failed'
+    return 'stored'
+
+
+def collect(cfg, mount_root, http=default_http, resolver=None):
+    """Write the photos Odoo is holding into the mounted Drive and tell it so.
+
+    A photo that is not in Drive yet waits for a later run. A failure on one
+    photo does not hold back the others; one to fetch the list propagates.
+
+    Returns {'stored': int, 'waiting': int, 'failed': int}.
+    """
+    resolver = resolver or odoo_send.resolve_drive_id
+    base = cfg['url'].rstrip('/') + '/hio/receiving/photos'
+    result = {'stored': 0, 'waiting': 0, 'failed': 0}
+    status, raw = http('GET', base + '/pending', {'X-API-Key': cfg['api_key']})
+    try:
+        photos = json.loads(raw)['photos'] if status == 200 else None
+    except (ValueError, TypeError, KeyError):
+        photos = None
+    if not isinstance(photos, list):
+        logger.error('receiving: no list of pending photos from Odoo (HTTP %s)', status)
+        return result
+    for photo in photos:
+        try:
+            outcome = _collect_one(cfg, mount_root, photo, base, http, resolver)
+        except Exception as err:
+            # only the kind of error: its text can carry the key or the photo
+            photo_id = photo.get('id') if isinstance(photo, dict) else None
+            logger.error('receiving: photo %s failed (%s)', photo_id, type(err).__name__)
+            outcome = 'failed'
+        result[outcome] += 1
     return result

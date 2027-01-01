@@ -133,6 +133,13 @@ def test_any_other_answer_marks_nothing(conn):                        # Review F
     assert conn.execute("SELECT receiving_sent FROM files WHERE id=?", (fid,)).fetchone()[0] is None
 
 
+def test_a_400_that_names_no_sent_pdf_is_logged_with_its_text(conn, caplog):
+    scan(conn, 'a' * 32)
+    for error in ('the body must be a JSON object', 'pdf ' + 'f' * 32 + ': not one that was sent'):
+        receiving.report(conn, CFG, RUN, True, http=FakeOdoo([(400, {'error': error})]), now=NOW)
+        assert error in caplog.text
+
+
 def test_an_answer_that_is_not_json_marks_nothing(conn, caplog):
     fid = scan(conn, 'a' * 32)
     for status in (400, 502):

@@ -1,0 +1,161 @@
+import hashlib
+import json
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import receiving
+
+JPEG = b'\xff\xd8\xff\xe0' + b'0' * 100
+MD5 = hashlib.md5(JPEG).hexdigest()
+PHOTO = {'id': 7, 'taken_at': '2027-01-04T10:32:00Z', 'supplier': 'Teófilo', 'md5': MD5, 'size': 104}
+CFG = {'enabled': True, 'url': 'https://odoo.example/', 'api_key': 'K', 'days': 14,
+       'folder': 'Rececao', 'drive_remote': 'gdrive:Rececao', 'timezone': 'Europe/Lisbon'}
+
+
+class FakeOdoo:
+    """The three photo routes."""
+
+    def __init__(self, photos, bytes_by_id, stored_status=None, pending_status=200):
+        self.photos = photos
+        self.bytes_by_id = bytes_by_id
+        self.stored_status = stored_status or {}
+        self.pending_status = pending_status
+        self.stored = {}
+        self.downloads = 0
+
+    def __call__(self, method, url, headers, body=None):
+        assert headers['X-API-Key'] == 'K'
+        base = 'https://odoo.example/hio/receiving/photos/'
+        assert url.startswith(base)
+        rest = url.removeprefix(base).split('/')
+        if (method, rest) == ('GET', ['pending']):
+            return self.pending_status, json.dumps({'photos': self.photos}).encode()
+        photo_id = int(rest[0])
+        if method == 'GET' and len(rest) == 1:
+            self.downloads += 1
+            if photo_id not in self.bytes_by_id:
+                return 404, b'{"error": "gone"}'
+            return 200, self.bytes_by_id[photo_id]
+        assert (method, rest[1:]) == ('POST', ['stored'])
+        status = self.stored_status.get(photo_id, 200)
+        if status == 200:
+            self.stored[photo_id] = json.loads(body)
+        return status, b'{}'
+
+
+def test_file_names():                                               # Review Focus 4
+    tz = ZoneInfo('Europe/Lisbon')
+    name = lambda **over: receiving.photo_name({**PHOTO, **over}, tz)
+    assert name() == ('2027', '01', '20270104_1032_Teofilo_7.jpg')
+    assert name(taken_at='2027-07-04T23:30:00Z') == ('2027', '07', '20270705_0030_Teofilo_7.jpg')   # bar time
+    assert name(supplier='../../etc/passwd')[2] == '20270104_1032_etc_passwd_7.jpg'
+    assert name(supplier='Garrafeira Soares, Lda. 🍷')[2] == '20270104_1032_Garrafeira_Soares_Lda_7.jpg'
+    assert name(supplier='///')[2] == '20270104_1032_Sem_fornecedor_7.jpg'
+    assert name(supplier=None)[2] == '20270104_1032_Sem_fornecedor_7.jpg'
+    assert name(supplier='x' * 90)[2] == '20270104_1032_' + 'x' * 40 + '_7.jpg'
+
+
+def test_a_photo_is_stored_and_confirmed(tmp_path):
+    odoo = FakeOdoo([PHOTO], {7: JPEG})
+    seen = []
+    stats = receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda remote: seen.append(remote) or 'DRV')
+    assert stats == {'stored': 1, 'waiting': 0, 'failed': 0}
+    file = tmp_path / 'Rececao' / '2027' / '01' / '20270104_1032_Teofilo_7.jpg'
+    assert file.read_bytes() == JPEG
+    assert seen == ['gdrive:Rececao/2027/01/20270104_1032_Teofilo_7.jpg']
+    assert odoo.stored[7] == {'md5': MD5, 'drive_url': 'https://drive.google.com/file/d/DRV/preview',
+                              'path': 'Rececao/2027/01/20270104_1032_Teofilo_7.jpg'}
+    assert [p.name for p in file.parent.iterdir()] == [file.name]          # no temporary file left
+
+
+def test_not_yet_in_drive_waits_and_is_not_written_twice(tmp_path):   # Review Focus 3
+    odoo = FakeOdoo([PHOTO], {7: JPEG})
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: None) == \
+           {'stored': 0, 'waiting': 1, 'failed': 0}
+    assert odoo.stored == {}
+    downloads = odoo.downloads
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV')['stored'] == 1
+    assert odoo.downloads == downloads                                # the file was there: no second download
+
+
+def test_bytes_that_are_not_the_listed_photo_are_not_written(tmp_path):   # Review Focus 3
+    odoo = FakeOdoo([PHOTO], {7: JPEG[:50]})
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV') == \
+           {'stored': 0, 'waiting': 0, 'failed': 1}
+    assert not (tmp_path / 'Rececao').exists() or not list((tmp_path / 'Rececao').rglob('*.jpg'))
+    assert odoo.stored == {}
+
+
+def test_a_photo_odoo_no_longer_holds_is_not_written(tmp_path, caplog):
+    odoo = FakeOdoo([PHOTO], {})
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV')['failed'] == 1
+    assert not list(tmp_path.rglob('*.jpg')) and odoo.stored == {}
+    assert 'photo 7' in caplog.text and '404' in caplog.text
+
+
+def test_a_damaged_file_in_place_is_replaced(tmp_path):
+    file = tmp_path / 'Rececao' / '2027' / '01' / '20270104_1032_Teofilo_7.jpg'
+    file.parent.mkdir(parents=True); file.write_bytes(JPEG[:10])
+    odoo = FakeOdoo([PHOTO], {7: JPEG})
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV')['stored'] == 1
+    assert file.read_bytes() == JPEG
+
+
+def test_the_checksum_sent_is_that_of_the_file(tmp_path, monkeypatch):
+    # A Drive that keeps something else than what was written must not be
+    # confirmed with the checksum Odoo listed.
+    replace = receiving.os.replace
+    def damaging(source, target):
+        replace(source, target)
+        target.write_bytes(JPEG[:10])
+    monkeypatch.setattr(receiving.os, 'replace', damaging)
+    odoo = FakeOdoo([PHOTO], {7: JPEG})
+    receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV')
+    assert odoo.stored[7]['md5'] == hashlib.md5(JPEG[:10]).hexdigest()
+
+
+def test_a_write_that_fails_leaves_no_file_behind(tmp_path, monkeypatch):
+    def full(source, target): raise OSError('no space left on device')
+    monkeypatch.setattr(receiving.os, 'replace', full)
+    odoo = FakeOdoo([PHOTO], {7: JPEG})
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV')['failed'] == 1
+    assert [p for p in tmp_path.rglob('*') if p.is_file()] == []
+    assert odoo.stored == {}
+
+
+def test_refusals_from_odoo_are_counted_and_the_next_photo_still_goes(tmp_path, caplog):
+    other = {**PHOTO, 'id': 8}
+    odoo = FakeOdoo([PHOTO, other], {7: JPEG, 8: JPEG}, stored_status={7: 409})
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV') == \
+           {'stored': 1, 'waiting': 0, 'failed': 1}
+    assert 8 in odoo.stored and 'photo 7' in caplog.text
+
+
+def test_a_photo_that_raises_does_not_hold_back_the_next(tmp_path, caplog):
+    odoo = FakeOdoo([PHOTO, {**PHOTO, 'id': 8}], {7: JPEG, 8: JPEG})
+    def flaky(method, url, headers, body=None):
+        if url.endswith('/photos/7'):
+            # such an error can carry the key or part of the photo in its text
+            raise ValueError(f'bad header {headers["X-API-Key"]} {JPEG!r}')
+        return odoo(method, url, headers, body)
+    with caplog.at_level('DEBUG'):
+        stats = receiving.collect(CFG, tmp_path, http=flaky, resolver=lambda r: 'DRV')
+    assert stats == {'stored': 1, 'waiting': 0, 'failed': 1}
+    assert 'photo 7' in caplog.text and 'ValueError' in caplog.text
+    assert 'bad header' not in caplog.text and '0000' not in caplog.text
+
+
+def test_no_list_no_work(tmp_path):
+    odoo = FakeOdoo([], {}, pending_status=403)
+    assert receiving.collect(CFG, tmp_path, http=odoo, resolver=lambda r: 'DRV') == \
+           {'stored': 0, 'waiting': 0, 'failed': 0}
+    assert not (tmp_path / 'Rececao').exists()
+
+
+@pytest.mark.parametrize('answer', [b'<html>', b'{}', b'[]', b'{"photos": null}'])
+def test_a_list_that_cannot_be_read_is_no_work(tmp_path, caplog, answer):
+    assert receiving.collect(CFG, tmp_path, http=lambda *a: (200, answer), resolver=lambda r: 'DRV') == \
+           {'stored': 0, 'waiting': 0, 'failed': 0}
+    assert [r.levelname for r in caplog.records] == ['ERROR']
+    assert list(tmp_path.iterdir()) == []
