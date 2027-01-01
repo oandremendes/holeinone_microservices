@@ -165,7 +165,7 @@ def resolve_links(conn, cfg, resolver=None, now=None):
         offset = int(now.timestamp()) // 300 % len(unlinked)
         unlinked = unlinked[offset:] + unlinked[:offset]
     found = 0
-    for row in unlinked[:cfg['link_lookups']]:
+    for row in unlinked[:max(cfg['link_lookups'], 0)]:
         inside = row['current_path'].partition('/ScanSnap/')[2]
         try:
             drive_id = resolver(f'{cfg["scans_remote"]}/{inside}')

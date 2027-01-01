@@ -64,13 +64,15 @@ def test_a_link_found_is_reported_with_the_scan(conn):
 
 
 def test_files_outside_scansnap_and_zero_lookups_ask_nothing(conn):
-    boom = lambda remote: (_ for _ in ()).throw(AssertionError(remote))
     asked = []
     scan(conn, 'a' * 32, status='review_folder', current_path='/elsewhere/a.pdf')
     assert receiving.resolve_links(conn, LINKS, resolver=asked.append, now=NOW) == 0
     review(conn, 'b')
-    assert receiving.resolve_links(conn, {**LINKS, 'link_lookups': 0}, resolver=boom, now=NOW) == 0
-    assert asked == []
+    review(conn, 'c')                      # two rows: a slice to -1 would still keep one
+    for lookups in (0, -1):
+        assert receiving.resolve_links(conn, {**LINKS, 'link_lookups': lookups},
+                                       resolver=asked.append, now=NOW) == 0
+        assert asked == []
 
 
 def test_a_scan_with_a_link_or_too_old_to_be_reported_is_not_asked_about(conn):
