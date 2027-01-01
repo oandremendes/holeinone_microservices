@@ -90,6 +90,9 @@ def test_run_drain_passes_scansnap_dirs_for_approvals(monkeypatch, tmp_path):
         seen['dirs'] = dirs
         return {}
     monkeypatch.setattr(classifier.pipeline, 'drain', fake_drain)
+    real_connect = state.connect
+    monkeypatch.setattr(state, 'connect',
+                        lambda p: real_connect(tmp_path / 'state.db'))
     classifier.run_drain()
     assert seen['dirs'] is not None
     assert seen['dirs']['approved'] == tmp_path / 'GoogleDrive' / 'ScanSnap' / 'APPROVED'
