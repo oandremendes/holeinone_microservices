@@ -1,42 +1,16 @@
 import io
-import json
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
 
 import receiving
 import state
-
-CFG = {'enabled': True, 'url': 'https://odoo.example/', 'api_key': 'K', 'days': 14}
-NOW = datetime(2027, 1, 4, 18, 5, tzinfo=timezone.utc)
-RUN = '2027-01-04T18:03:00Z'
+from receiving_helpers import CFG, NOW, RUN, FakeOdoo, scan
 
 QR_A = {'A': '500099871', 'D': 'FT', 'F': '20270104', 'G': 'FT 2027/123', 'H': 'JFX8K2M4-123'}
 QR_B = {'A': '500099871', 'D': 'NC', 'F': '20270104', 'G': 'NC 2027/9', 'H': 'JFX8K2M4-124'}
-
-
-class FakeOdoo:
-    def __init__(self, answers):
-        self.answers = list(answers)
-        self.calls = []
-
-    def __call__(self, method, url, headers, body=None):
-        self.calls.append((method, url, headers, json.loads(body)))
-        status, answer = self.answers[min(len(self.calls), len(self.answers)) - 1]
-        return status, json.dumps(answer).encode()
-
-
-def scan(conn, md5, created_at=NOW - timedelta(hours=8), **fields):
-    """A file in the ledger, dated relative to NOW and not to the real clock."""
-    fields.setdefault('original_name', 'scan.pdf')
-    fields.setdefault('current_path', '/somewhere/scan.pdf')
-    fid = state.insert_file(conn, md5=md5, **fields)
-    conn.execute("UPDATE files SET created_at=? WHERE id=?",
-                 (created_at.isoformat(timespec='seconds'), fid))
-    conn.commit()
-    return fid
 
 
 def test_payload_of_a_pdf_with_two_codes(conn):

@@ -87,7 +87,7 @@ def build_payload(file_row, extraction, document_url=None):
     return payload
 
 
-def resolve_drive_id(remote_path, run=None):
+def resolve_drive_id(remote_path, run=None, timeout=30):
     """ID Drive de um ficheiro via `rclone lsf --format i`; None em falha.
 
     Tenta primeiro com --drive-shared-with-me (a pasta ScanSnap pertence a
@@ -101,7 +101,7 @@ def resolve_drive_id(remote_path, run=None):
     for flags in (['--drive-shared-with-me'], []):
         try:
             proc = run(['rclone', 'lsf', '--format', 'i', *flags, remote_path],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=timeout)
         except Exception:
             return None
         if proc.returncode == 0 and proc.stdout.strip():

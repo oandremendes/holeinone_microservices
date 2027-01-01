@@ -83,6 +83,14 @@ def fingerprint(payload):
     return hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
+def _since(cfg, now):
+    """The oldest files.created_at still reported, in the same form, so that the
+    text comparison works."""
+    now = now or datetime.now(timezone.utc)
+    return (now.astimezone(timezone.utc)
+            - timedelta(days=cfg['days'])).isoformat(timespec='seconds')
+
+
 def _unreported(conn, since):
     """{md5: (row, payload)} of the files Odoo has not seen in their present
     form, nor refused in it."""
@@ -112,13 +120,9 @@ def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
 
     Returns {'reported': int, 'refused': int, 'ok': bool}.
     """
-    now = now or datetime.now(timezone.utc)
-    # same form as files.created_at, so that the text comparison works
-    since = (now.astimezone(timezone.utc)
-             - timedelta(days=cfg['days'])).isoformat(timespec='seconds')
     url = cfg['url'].rstrip('/') + '/hio/receiving/scans'
     headers = {'X-API-Key': cfg['api_key'], 'Content-Type': 'application/json'}
-    rows = _unreported(conn, since)
+    rows = _unreported(conn, _since(cfg, now))
     result = {'reported': 0, 'refused': 0, 'ok': True}
     while rows or closing:
         body = {'run_started_at': run_started_at, 'closing': closing,
@@ -141,6 +145,34 @@ def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
         state.set_receiving_sent(conn, row['id'], 'refused:' + fingerprint(payload))
         result['refused'] += 1
     return result
+
+
+def resolve_links(conn, cfg, resolver=None, now=None):
+    """Look up in Drive a few of the reported scans that Odoo gets no link for
+    otherwise (only a sent invoice takes one there), newest first; the next
+    report carries what is found.
+
+    `resolver(remote_path)` answers a Drive id or None. Returns how many were
+    found.
+    """
+    resolver = resolver or (lambda remote: odoo_send.resolve_drive_id(remote, timeout=10))
+    unlinked = [row for row in reversed(state.receiving_candidates(conn, _since(cfg, now)))
+                if not row['receiving_drive_id'] and row['status'] != 'sent'
+                and '/ScanSnap/' in row['current_path']]
+    found = 0
+    for row in unlinked[:cfg['link_lookups']]:
+        inside = row['current_path'].partition('/ScanSnap/')[2]
+        try:
+            drive_id = resolver(f'{cfg["scans_remote"]}/{inside}')
+        except Exception as err:
+            # only the kind of error, as for the photos
+            logger.error('receiving: no Drive link for file %s (%s)',
+                         row['id'], type(err).__name__)
+            continue
+        if drive_id:
+            state.set_receiving_drive_id(conn, row['id'], drive_id)
+            found += 1
+    return found
 
 
 def photo_name(photo, tz):

@@ -69,6 +69,16 @@ def test_resolve_drive_id_falls_back_to_owned_drive():
     assert '--drive-shared-with-me' not in calls[1]
 
 
+def test_resolve_drive_id_passes_its_timeout():
+    seen = []
+    def run(cmd, **kw):
+        seen.append(kw['timeout'])
+        return type('P', (), {'returncode': 0, 'stdout': 'ID\n'})()
+    assert odoo_send.resolve_drive_id('gdrive:x', run=run, timeout=10) == 'ID'
+    assert odoo_send.resolve_drive_id('gdrive:x', run=run) == 'ID'
+    assert seen == [10, 30]
+
+
 def _rclone(*outputs, calls):
     """A fake `run`: one (returncode, stdout) per call."""
     def run(cmd, **kw):
