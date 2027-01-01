@@ -1,4 +1,5 @@
 import io
+import json
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -155,6 +156,92 @@ def test_a_network_failure_leaves_the_ledger_alone(conn):             # Review F
     with pytest.raises(OSError):
         receiving.report(conn, CFG, RUN, True, http=down, now=NOW)
     assert conn.execute("SELECT receiving_sent FROM files WHERE id=?", (fid,)).fetchone()[0] is None
+
+
+def many(conn, count):
+    """That many scans; their md5s in the order they are sent."""
+    md5s = [f'{n:032x}' for n in range(count)]
+    for md5 in md5s:
+        scan(conn, md5)
+    return md5s
+
+
+def marked(conn):
+    return [r['md5'] for r in conn.execute("SELECT md5 FROM files WHERE receiving_sent IS NOT NULL ORDER BY id")]
+
+
+def sent(odoo):
+    return [[p['md5'] for p in body['pdfs']] for _, _, _, body in odoo.calls]
+
+
+def ok(count):
+    return 200, {'ok': True, 'pdfs': count}
+
+
+def refuse_all(asked):
+    """An Odoo that refuses the first PDF of every request."""
+    def http(method, url, headers, body):
+        pdfs = json.loads(body)['pdfs']
+        asked.append(len(pdfs))
+        if not pdfs:
+            return 200, b'{"ok": true, "pdfs": 0}'
+        return 400, json.dumps({'error': f'pdf {pdfs[0]["md5"]}: unreadable'}).encode()
+    return http
+
+
+def test_many_scans_go_in_several_requests(conn):
+    md5s = many(conn, 450)
+    odoo = FakeOdoo([ok(200), ok(200), ok(50)])
+    assert receiving.report(conn, CFG, RUN, True, http=odoo, now=NOW) == {'reported': 450, 'refused': 0, 'ok': True}
+    assert sent(odoo) == [md5s[:200], md5s[200:400], md5s[400:]]
+    assert [body['closing'] for _, _, _, body in odoo.calls] == [False, False, True]
+    assert marked(conn) == md5s
+
+
+def test_exactly_one_full_request_is_the_closing_one(conn):
+    many(conn, 200)
+    odoo = FakeOdoo([ok(200)])
+    assert receiving.report(conn, CFG, RUN, True, http=odoo, now=NOW)['ok'] is True
+    assert [(len(body['pdfs']), body['closing']) for _, _, _, body in odoo.calls] == [(200, True)]
+
+
+def test_a_request_that_fails_stops_the_call_and_keeps_what_was_marked(conn):
+    md5s = many(conn, 450)
+    odoo = FakeOdoo([ok(200), (502, {})])
+    assert receiving.report(conn, CFG, RUN, True, http=odoo, now=NOW) == {'reported': 200, 'refused': 0, 'ok': False}
+    assert len(odoo.calls) == 2
+    assert marked(conn) == md5s[:200]
+
+
+def test_a_call_stops_after_twenty_refusals(conn, caplog):
+    md5s = many(conn, 25)
+    asked = []
+    assert receiving.report(conn, CFG, RUN, True, http=refuse_all(asked), now=NOW) == \
+           {'reported': 0, 'refused': 20, 'ok': False}
+    assert len(asked) == 21                                       # the 21st refusal ends it
+    assert marked(conn) == md5s[:20]
+    assert caplog.records[-1].levelname == 'ERROR' and 'too many' in caplog.records[-1].getMessage()
+
+
+def test_twenty_refusals_are_still_allowed(conn):
+    many(conn, 20)
+    asked = []
+    assert receiving.report(conn, CFG, RUN, True, http=refuse_all(asked), now=NOW) == \
+           {'reported': 0, 'refused': 20, 'ok': True}
+    assert asked == list(range(20, -1, -1))
+
+
+def test_the_report_waits_ten_seconds_and_the_other_calls_thirty(conn, monkeypatch):
+    timeouts = []
+    def down(opener, req, data=None, timeout=None):
+        timeouts.append(timeout)
+        raise urllib.error.URLError('down')
+    monkeypatch.setattr(urllib.request.OpenerDirector, 'open', down)
+    for call in (lambda: receiving.report(conn, CFG, RUN, True, now=NOW),
+                 lambda: receiving.default_http('GET', 'https://odoo.example/x', {})):
+        with pytest.raises(urllib.error.URLError):
+            call()
+    assert timeouts == [10, 30]
 
 
 def test_the_key_is_never_logged(conn, caplog):

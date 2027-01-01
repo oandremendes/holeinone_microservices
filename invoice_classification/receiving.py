@@ -4,7 +4,9 @@ Odoo to Drive.
 
 Standalone, like odoo_send: the I/O (HTTP, clock) is injectable.
 """
+import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -23,8 +25,14 @@ import state
 
 logger = logging.getLogger(__name__)
 
-# a folder that exists only in the Drive: without it, the Drive is not mounted
+# the scans folder, at the top of the Drive
 MOUNT_MARKER = 'ScanSnap'
+
+# the report runs before the invoices are extracted: its requests, and how long it
+# waits for an answer, are bounded
+REPORT_TIMEOUT = 10
+REPORT_BATCH = 200
+MAX_REFUSED = 20
 
 
 class _NotMounted(Exception):
@@ -127,10 +135,14 @@ def _accepted(status, raw, sent):
             and type(answer.get('pdfs')) is int and answer['pdfs'] == sent)
 
 
-def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
-    """Send Odoo the scans that are new or changed; a closing report goes even
-    when there is none. A PDF that Odoo cannot read is set aside until it
-    changes and the others are sent again. Network failures propagate.
+def report(conn, cfg, run_started_at, closing,
+           http=functools.partial(default_http, timeout=REPORT_TIMEOUT), now=None):
+    """Send Odoo the scans that are new or changed, REPORT_BATCH to a request; a
+    closing report goes even when there is none, and only its last request says
+    it is closing. A PDF that Odoo cannot read is set aside until it changes and
+    the others are sent again, up to MAX_REFUSED of them in one call. Each
+    request is marked on its own acceptance; any other answer ends the call.
+    Network failures propagate.
 
     Returns {'reported': int, 'refused': int, 'ok': bool}.
     """
@@ -139,20 +151,30 @@ def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
     rows = _unreported(conn, _since(cfg, now))
     result = {'reported': 0, 'refused': 0, 'ok': True}
     while rows or closing:
-        body = {'run_started_at': run_started_at, 'closing': closing,
-                'pdfs': [payload for _, payload in rows.values()]}
+        batch = dict(itertools.islice(rows.items(), REPORT_BATCH))
+        last = len(batch) == len(rows)
+        body = {'run_started_at': run_started_at, 'closing': closing and last,
+                'pdfs': [payload for _, payload in batch.values()]}
         status, raw = http('POST', url, headers, json.dumps(body).encode())
-        if _accepted(status, raw, len(rows)):
-            for row, payload in rows.values():
+        if _accepted(status, raw, len(batch)):
+            for md5, (row, payload) in batch.items():
                 state.set_receiving_sent(conn, row['id'], fingerprint(payload))
-            result['reported'] = len(rows)
-            break
+                del rows[md5]
+            result['reported'] += len(batch)
+            if last:
+                break
+            continue
         error = _error_text(raw)
         named = re.match(r'pdf (\w+):', error) if status == 400 else None
-        if not named or named[1] not in rows:
+        if not named or named[1] not in batch:
             logger.error('receiving: Odoo did not accept the scan report (HTTP %s), '
                          'the answer was not the expected one: %s',
                          status, error or 'no error text')
+            result['ok'] = False
+            break
+        if result['refused'] == MAX_REFUSED:
+            logger.error('receiving: Odoo refused too many scans (%s set aside), '
+                         'the rest wait for the next run', MAX_REFUSED)
             result['ok'] = False
             break
         row, payload = rows.pop(named[1])
@@ -209,9 +231,11 @@ def _md5(data):
     return hashlib.md5(data).hexdigest()
 
 
-def _mounted(mount_root):
+def _mounted(mount_root, is_mount):
+    """The marker alone is not enough: the pipeline can leave a folder of that
+    name in the bare mount point, when the mount drops while it files scans."""
     # os.path and not Path: a dead mount answers False instead of raising
-    return os.path.isdir(os.path.join(mount_root, MOUNT_MARKER))
+    return is_mount(mount_root) and os.path.isdir(os.path.join(mount_root, MOUNT_MARKER))
 
 
 def _write(file, data):
@@ -225,7 +249,7 @@ def _write(file, data):
         temporary.unlink(missing_ok=True)
 
 
-def _collect_one(cfg, mount_root, photo, base, http, resolver):
+def _collect_one(cfg, mount_root, photo, base, http, resolver, is_mount):
     """Carry one photo to Drive; 'stored', 'waiting' or 'failed'."""
     # it goes into a path and a URL
     photo = {**photo, 'id': int(photo['id'])}
@@ -243,7 +267,7 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
             logger.error('receiving: photo %s arrived with another checksum', photo['id'])
             return 'failed'
         # a file written in a bare mount point keeps rclone from mounting again
-        if not _mounted(mount_root):
+        if not _mounted(mount_root, is_mount):
             raise _NotMounted
         _write(file, data)
     found = resolver(f'{cfg["drive_remote"]}/{year}/{month}/{name}')
@@ -254,7 +278,8 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
     if md5.lower() != photo['md5'].lower():
         logger.info('receiving: photo %s is not in Drive yet as it was taken', photo['id'])
         return 'waiting'
-    body = {'md5': md5, 'drive_url': odoo_send.drive_preview_url(drive_id), 'path': path}
+    # Odoo compares exactly: its own spelling goes back
+    body = {'md5': photo['md5'], 'drive_url': odoo_send.drive_preview_url(drive_id), 'path': path}
     status, _ = http('POST', url + '/stored',
                      {**headers, 'Content-Type': 'application/json'}, json.dumps(body).encode())
     if status != 200:
@@ -263,7 +288,8 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
     return 'stored'
 
 
-def collect(cfg, mount_root, http=default_http, resolver=None, clock=time.monotonic):
+def collect(cfg, mount_root, http=default_http, resolver=None, clock=time.monotonic,
+            is_mount=os.path.ismount):
     """Write the photos Odoo is holding into the mounted Drive and tell it so.
 
     `resolver(remote_path)` answers (Drive id, md5 in Drive) or None. A photo
@@ -278,7 +304,7 @@ def collect(cfg, mount_root, http=default_http, resolver=None, clock=time.monoto
     deadline = clock() + cfg.get('collect_seconds', 60)
     base = cfg['url'].rstrip('/') + '/hio/receiving/photos'
     result = {'stored': 0, 'waiting': 0, 'failed': 0}
-    if not _mounted(mount_root):
+    if not _mounted(mount_root, is_mount):
         logger.error('receiving: the Drive is not mounted at %s', mount_root)
         return result
     status, raw = http('GET', base + '/pending', {'X-API-Key': cfg['api_key']})
@@ -296,7 +322,7 @@ def collect(cfg, mount_root, http=default_http, resolver=None, clock=time.monoto
             result['waiting'] += left
             break
         try:
-            outcome = _collect_one(cfg, mount_root, photo, base, http, resolver)
+            outcome = _collect_one(cfg, mount_root, photo, base, http, resolver, is_mount)
         except _NotMounted:
             logger.error('receiving: the Drive is not mounted at %s any more; '
                          'photo %s and those after it wait', mount_root, photo['id'])

@@ -123,13 +123,70 @@ def test_receiving_is_not_touched_when_off(conn, monkeypatch):
     classifier.receiving_collect(conn)
 
 
+def error_lines(caplog):
+    """The error lines of the log, none of them with a traceback."""
+    assert all(r.exc_info is None and '\n' not in r.getMessage() for r in caplog.records)
+    assert 'Traceback' not in caplog.text
+    return [r.getMessage() for r in caplog.records if r.levelname == 'ERROR']
+
+
+@pytest.fixture
+def settings(monkeypatch):
+    """Sets the `receiving` block of config.json; a new process each time."""
+    def use(**block):
+        monkeypatch.setattr(api_config, '_load_config', lambda: {'receiving': block})
+        monkeypatch.setattr(classifier, '_receiving_warned', False)
+    for name in ('report', 'collect', 'resolve_links'):
+        monkeypatch.setattr(receiving, name, lambda *a, **k: pytest.fail('called'))
+    return use
+
+
+def test_settings_that_turn_it_off_are_named_once_and_never_quoted(conn, settings, caplog):
+    caplog.set_level('DEBUG')
+    settings(enabled=True, url='https://odoo.example', api_key='SEGREDO \u00e1', folder='../MAU')
+    classifier.receiving_report(conn, closing=False)
+    classifier.receiving_report(conn, closing=True)
+    classifier.receiving_collect(conn)
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ('WARNING', 'receiving: turned on but not usable (api_key, folder); nothing will be reported')]
+    assert 'SEGREDO' not in caplog.text and 'MAU' not in caplog.text
+
+
+@pytest.mark.parametrize('block', [{}, {'enabled': False, 'folder': '../MAU'}, {'enabled': 'true', 'api_key': 5}])
+def test_settings_that_are_not_turned_on_log_nothing(conn, settings, caplog, block):
+    caplog.set_level('DEBUG')
+    settings(**block)
+    classifier.receiving_report(conn, closing=True)
+    classifier.receiving_collect(conn)
+    assert caplog.records == []
+
+
 def test_a_report_that_fails_is_logged_and_not_raised(conn, monkeypatch, caplog):
     monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
     def report(*a, **k):
         raise OSError('odoo is down')
     monkeypatch.setattr(receiving, 'report', report)
     classifier.receiving_report(conn, closing=False)                         # Review Focus 1: no exception
-    assert 'receiving' in caplog.text and 'odoo is down' in caplog.text
+    assert error_lines(caplog) == ['receiving: the report failed (OSError: odoo is down)']
+
+
+def test_a_failure_with_a_text_of_several_lines_takes_one(conn, monkeypatch, caplog):
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    def report(*a, **k):
+        raise OSError('odoo\n  is down\n')
+    monkeypatch.setattr(receiving, 'report', report)
+    classifier.receiving_report(conn, closing=False)
+    assert error_lines(caplog) == ['receiving: the report failed (OSError: odoo is down)']
+
+
+def test_links_that_fail_are_logged_and_not_raised(conn, monkeypatch, caplog, tmp_path):
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    monkeypatch.setattr(receiving, 'collect', lambda *a, **k: {})
+    def resolve_links(*a, **k):
+        raise OSError('no rclone')
+    monkeypatch.setattr(receiving, 'resolve_links', resolve_links)
+    classifier.receiving_collect(conn, mount_root=tmp_path)
+    assert error_lines(caplog) == ['receiving: looking up the Drive links failed (OSError: no rclone)']
 
 
 def test_a_collect_that_fails_does_not_stop_the_links(conn, monkeypatch, caplog, tmp_path):
@@ -141,7 +198,7 @@ def test_a_collect_that_fails_does_not_stop_the_links(conn, monkeypatch, caplog,
     monkeypatch.setattr(receiving, 'resolve_links', lambda c, g, **k: calls.append(('links',)))
     classifier.receiving_collect(conn, mount_root=tmp_path)
     assert calls == [('collect', tmp_path), ('links',)]
-    assert 'receiving' in caplog.text and 'the drive is gone' in caplog.text
+    assert error_lines(caplog) == ['receiving: collecting the photos failed (OSError: the drive is gone)']
 
 
 def test_each_step_logs_its_result(conn, monkeypatch, caplog, tmp_path):
@@ -163,7 +220,8 @@ def test_settings_that_cannot_be_read_do_not_stop_the_run(conn, monkeypatch, cap
     monkeypatch.setattr(api_config, 'get_receiving', broken)
     classifier.receiving_report(conn, closing=True)
     classifier.receiving_collect(conn)
-    assert 'receiving:' in caplog.text
+    assert error_lines(caplog) == [
+        'receiving: reading the settings failed (AttributeError: receiving is not an object)'] * 2
 
 
 def _run_process(monkeypatch, tmp_path, *flags):

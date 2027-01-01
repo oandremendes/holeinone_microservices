@@ -158,7 +158,7 @@ def test_a_wrong_key_is_refused(conn, tmp_path, mount, caplog, leaks):
     assert not leaks, 'the key was logged'
     assert result == {'reported': 0, 'refused': 0, 'ok': False}
     counts = receiving.collect(wrong, mount, http=safe_http,
-                               resolver=in_drive(wrong, mount))
+                               resolver=in_drive(wrong, mount), is_mount=lambda path: True)
     assert not leaks, 'the key was logged'
     assert counts == {'stored': 0, 'waiting': 0, 'failed': 0}
 
@@ -187,7 +187,8 @@ def test_the_photos_odoo_holds_are_carried_to_the_drive(cfg, mount, leaks):
     held = pending(cfg)
     resolver = in_drive(cfg, mount)
 
-    first = receiving.collect(cfg, mount, http=safe_http, resolver=resolver)
+    first = receiving.collect(cfg, mount, http=safe_http, resolver=resolver,
+                              is_mount=lambda path: True)
     print(f'\nheld: {len(held)}; first collect: {first}')
     assert first == {'stored': len(held), 'waiting': 0, 'failed': 0}
     written = {hashlib.md5(f.read_bytes()).hexdigest()
@@ -195,7 +196,8 @@ def test_the_photos_odoo_holds_are_carried_to_the_drive(cfg, mount, leaks):
     assert written == {photo['md5'] for photo in held}
 
     assert pending(cfg) == []
-    second = receiving.collect(cfg, mount, http=safe_http, resolver=resolver)
+    second = receiving.collect(cfg, mount, http=safe_http, resolver=resolver,
+                              is_mount=lambda path: True)
     print(f'second collect: {second}')
     assert second == {'stored': 0, 'waiting': 0, 'failed': 0}
     assert not leaks, 'the key was logged'

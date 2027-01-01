@@ -1521,15 +1521,31 @@ def run_started_at(environ=os.environ, now=None) -> str:
     return f'{now.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}'
 
 
+# the settings that keep the receiving part off are named once per process
+_receiving_warned = False
+
+
+def _receiving_failed(step: str, err: Exception) -> None:
+    """One line and no traceback: while Odoo is down, every run comes here."""
+    text = ' '.join(str(err).split())
+    logger.error('receiving: %s failed (%s: %s)', step, type(err).__name__, text)
+
+
 def _receiving_cfg() -> Optional[dict]:
     """The receiving part's settings; None when it is off or they cannot be read."""
+    global _receiving_warned
     try:
         import api_config
         cfg = api_config.get_receiving()
-        return cfg if cfg['enabled'] else None
-    except Exception:
-        logger.exception('receiving: the setup failed')
-        return None
+        if cfg['enabled']:
+            return cfg
+        if cfg.get('problems') and not _receiving_warned:
+            _receiving_warned = True
+            logger.warning('receiving: turned on but not usable (%s); nothing will be reported',
+                           ', '.join(cfg['problems']))
+    except Exception as err:
+        _receiving_failed('reading the settings', err)
+    return None
 
 
 # receiving_report and receiving_collect are the only ways a run goes into the
@@ -1545,8 +1561,8 @@ def receiving_report(conn, closing: bool) -> None:
         import receiving
         result = receiving.report(conn, cfg, run_started_at(), closing)
         logger.info('receiving: report %s', result)
-    except Exception:
-        logger.exception('receiving: the report failed')
+    except Exception as err:
+        _receiving_failed('the report', err)
 
 
 def receiving_collect(conn, mount_root: Optional[Path] = None) -> None:
@@ -1559,14 +1575,14 @@ def receiving_collect(conn, mount_root: Optional[Path] = None) -> None:
         import receiving
         result = receiving.collect(cfg, mount_root or Path.home() / 'GoogleDrive')
         logger.info('receiving: photos %s', result)
-    except Exception:
-        logger.exception('receiving: collecting the photos failed')
+    except Exception as err:
+        _receiving_failed('collecting the photos', err)
     try:
         import receiving
         found = receiving.resolve_links(conn, cfg)
         logger.info('receiving: Drive links found: %s', found)
-    except Exception:
-        logger.exception('receiving: looking up the Drive links failed')
+    except Exception as err:
+        _receiving_failed('looking up the Drive links', err)
 
 
 def run_drain(dry_run: bool = False) -> dict:

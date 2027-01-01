@@ -5,6 +5,7 @@ Defines which API provider and mailbox to use for each supplier.
 """
 
 import os
+import re
 import json
 from pathlib import Path
 from dataclasses import dataclass
@@ -155,34 +156,53 @@ def get_odoo(config=None):
 
 
 def _visible(value):
-    """A URL or a key without the blanks around it; None unless all that is left
-    is visible ASCII. Anything else makes the HTTP library fail with an error
-    that quotes it, whole, and that would reach the log."""
-    value = (value or '').strip()
+    """A URL or a key without the blanks around it; None unless it is text and
+    all that is left is visible ASCII. Anything else makes the HTTP library fail
+    with an error that quotes it, whole, and that would reach the log."""
+    value = value.strip() if isinstance(value, str) else ''
     return value if value and all('!' <= c <= '~' for c in value) else None
+
+
+def _simple_name(value):
+    """A folder name that cannot lead anywhere else; None for any other value."""
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]+', value) else None
 
 
 def get_receiving(config=None):
     """Get the receiving part's configuration with defaults.
 
-    Off unless receiving.enabled is true and there is both a URL and a key.
+    Off unless receiving.enabled is true and the URL, the key and the folder are
+    usable. `problems` names the settings that turned it off, or that were wrong
+    and fell back to their default; empty when it is not turned on.
     """
     config = config if config is not None else _load_config()
     cfg = config.get('receiving', {})
     odoo = get_odoo(config)
-    url = _visible(cfg.get('url')) or _visible(odoo['webhook_url'])
+    turned_on = cfg.get('enabled') is True
+    # a url that is there but wrong is a mistake to show, not to work around
+    url = _visible(odoo['webhook_url'] if cfg.get('url') is None else cfg['url'])
     api_key = _visible(cfg.get('api_key'))
-    folder = cfg.get('folder', 'Rececao')
-    return {'enabled': bool(cfg.get('enabled') is True and url and api_key),
+    folder = _simple_name(cfg.get('folder', 'Rececao'))
+    problems = [name for name, value in (('url', url), ('api_key', api_key), ('folder', folder))
+                if value is None]
+    usable = not problems
+    numbers = {}
+    for name, default in (('link_lookups', 3), ('days', 14), ('collect_seconds', 60)):
+        value = cfg.get(name, default)
+        # type() and not isinstance: a bool is an int too
+        if type(value) is not int or value < 0:
+            problems.append(name)
+            value = default
+        numbers[name] = value
+    return {'enabled': turned_on and usable,
             'url': url,
             'api_key': api_key,
             'folder': folder,
-            'drive_remote': cfg.get('drive_remote', 'gdrive:' + folder),
+            'drive_remote': cfg.get('drive_remote', f'gdrive:{folder}'),
             'scans_remote': odoo['drive_remote'],
             'timezone': cfg.get('timezone', 'Europe/Lisbon'),
-            'link_lookups': cfg.get('link_lookups', 3),
-            'days': cfg.get('days', 14),
-            'collect_seconds': cfg.get('collect_seconds', 60)}
+            **numbers,
+            'problems': problems if turned_on else []}
 
 
 def legacy_apis_enabled(config=None):
