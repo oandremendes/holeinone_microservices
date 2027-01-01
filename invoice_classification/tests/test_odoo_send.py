@@ -69,6 +69,46 @@ def test_resolve_drive_id_falls_back_to_owned_drive():
     assert '--drive-shared-with-me' not in calls[1]
 
 
+def _rclone(*outputs, calls):
+    """A fake `run`: one (returncode, stdout) per call."""
+    def run(cmd, **kw):
+        calls.append((cmd, kw))
+        class P: returncode, stdout = outputs[len(calls) - 1]
+        return P()
+    return run
+
+
+def test_resolve_drive_file_gives_id_and_md5_of_the_shared_file():
+    calls = []
+    run = _rclone((0, 'FILEID123;0cc175b9c0f1b6a831c399e269772661\n'), calls=calls)
+    assert odoo_send.resolve_drive_file('gdrive:Rececao/x.jpg', run=run, timeout=7) == \
+           ('FILEID123', '0cc175b9c0f1b6a831c399e269772661')
+    (cmd, kw), = calls
+    assert cmd == ['rclone', 'lsf', '--hash', 'MD5', '--format', 'ih', '--separator', ';',
+                   '--drive-shared-with-me', 'gdrive:Rececao/x.jpg']
+    assert kw['timeout'] == 7
+
+
+@pytest.mark.parametrize('first', [(0, ''), (3, '')])
+def test_resolve_drive_file_falls_back_to_owned_drive(first):
+    calls = []
+    run = _rclone(first, (0, 'OWNED42;abc\n'), calls=calls)
+    assert odoo_send.resolve_drive_file('gdrive:Rececao/x.jpg', run=run) == ('OWNED42', 'abc')
+    assert len(calls) == 2 and '--drive-shared-with-me' not in calls[1][0]
+
+
+@pytest.mark.parametrize('line', ['FILEID123;\n', ';abc\n', 'FILEID123\n'])
+def test_resolve_drive_file_without_id_or_md5_is_nothing(line):
+    run = _rclone((0, line), (0, line), calls=[])
+    assert odoo_send.resolve_drive_file('gdrive:Rececao/x.jpg', run=run) is None
+
+
+def test_resolve_drive_file_failures_are_nothing():
+    assert odoo_send.resolve_drive_file('r:x', run=_rclone((1, ''), (1, ''), calls=[])) is None
+    def hung(cmd, **kw): raise OSError('rclone is not there')
+    assert odoo_send.resolve_drive_file('r:x', run=hung) is None
+
+
 def test_invoice_type_makro_only():
     # historical convention: everything is 'beverage' (webhook default, field
     # omitted) except Makro, whose records are typed 'makro' (as Docupipe did)

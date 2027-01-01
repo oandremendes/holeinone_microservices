@@ -141,7 +141,7 @@ def photo_name(photo, tz):
     taken = datetime.fromisoformat(photo['taken_at'].replace('Z', '+00:00')).astimezone(tz)
     plain = ''.join(c for c in unicodedata.normalize('NFKD', photo['supplier'] or '')
                     if not unicodedata.combining(c))
-    supplier = re.sub(r'[^A-Za-z0-9]+', '_', plain).strip('_')[:40] or 'Sem_fornecedor'
+    supplier = re.sub(r'[^A-Za-z0-9]+', '_', plain)[:40].strip('_') or 'Sem_fornecedor'
     return (f'{taken:%Y}', f'{taken:%m}',
             f'{taken:%Y%m%d_%H%M}_{supplier}_{photo["id"]}.jpg')
 
@@ -177,10 +177,13 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
             logger.error('receiving: photo %s arrived with another checksum', photo['id'])
             return 'failed'
         _write(file, data)
-    # Odoo drops its copy on this checksum: it has to be that of the file
-    md5 = _md5(file.read_bytes())
-    drive_id = resolver(f'{cfg["drive_remote"]}/{year}/{month}/{name}')
-    if drive_id is None:
+    found = resolver(f'{cfg["drive_remote"]}/{year}/{month}/{name}')
+    if found is None:
+        return 'waiting'
+    # Odoo drops its copy on this checksum: only Drive's own proves what Drive holds
+    drive_id, md5 = found
+    if md5.lower() != photo['md5'].lower():
+        logger.info('receiving: photo %s is not in Drive yet as it was taken', photo['id'])
         return 'waiting'
     body = {'md5': md5, 'drive_url': odoo_send.drive_preview_url(drive_id), 'path': path}
     status, _ = http('POST', url + '/stored',
@@ -194,12 +197,13 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
 def collect(cfg, mount_root, http=default_http, resolver=None):
     """Write the photos Odoo is holding into the mounted Drive and tell it so.
 
-    A photo that is not in Drive yet waits for a later run. A failure on one
+    `resolver(remote_path)` answers (Drive id, md5 in Drive) or None. A photo
+    whose bytes are not in Drive yet waits for a later run. A failure on one
     photo does not hold back the others; one to fetch the list propagates.
 
     Returns {'stored': int, 'waiting': int, 'failed': int}.
     """
-    resolver = resolver or odoo_send.resolve_drive_id
+    resolver = resolver or odoo_send.resolve_drive_file
     base = cfg['url'].rstrip('/') + '/hio/receiving/photos'
     result = {'stored': 0, 'waiting': 0, 'failed': 0}
     status, raw = http('GET', base + '/pending', {'X-API-Key': cfg['api_key']})

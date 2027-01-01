@@ -109,6 +109,28 @@ def resolve_drive_id(remote_path, run=None):
     return None
 
 
+def resolve_drive_file(remote_path, run=None, timeout=30):
+    """(ID Drive, md5 que o Drive tem) de um ficheiro; None em falha.
+
+    O md5 é o do conteúdo que já está no Drive, não o da cache do rclone.
+    Mesmas duas tentativas de resolve_drive_id.
+    """
+    if run is None:
+        import subprocess
+        run = subprocess.run
+    for flags in (['--drive-shared-with-me'], []):
+        try:
+            proc = run(['rclone', 'lsf', '--hash', 'MD5', '--format', 'ih',
+                        '--separator', ';', *flags, remote_path],
+                       capture_output=True, text=True, timeout=timeout)
+        except Exception:
+            return None
+        if proc.returncode == 0 and proc.stdout.strip():
+            drive_id, _, md5 = proc.stdout.strip().splitlines()[0].partition(';')
+            return (drive_id, md5) if drive_id and md5 else None
+    return None
+
+
 def drive_preview_url(drive_id):
     """URL embeddable (iframe) e privado do ficheiro no Google Drive."""
     return f'https://drive.google.com/file/d/{drive_id}/preview'
