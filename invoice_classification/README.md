@@ -210,6 +210,7 @@ invoice_classification/
 ├── claude_extract.py      # Claude line-item extraction (Pydantic schema)
 ├── validation.py          # QR ↔ extraction validation gate (±2c, quirks)
 ├── odoo_send.py           # Odoo webhook payload + Drive preview link
+├── receiving.py           # Receção: scan reports to Odoo, photos to Drive
 ├── artifacts.py           # Atomic EXTRACTED/*.json writes
 ├── api_config.py          # config.json access (Anthropic/Odoo/legacy keys)
 ├── parseur_client.py      # Legacy Parseur client (neutralized)
@@ -245,6 +246,104 @@ Phase B — every run (including quiet ticks):
 The `EXTRACTED/` artifacts double as the **integration channel with QA_Faturas**
 (which reads them at startup, pairs by md5, and surfaces held invoices in its
 review queue), and `APPROVED/` is the return channel for human decisions.
+
+## Receção: scans reported to Odoo, photos carried to Drive
+
+- Every scan the pipeline sees is reported to Odoo, which checks it against the photo taken when the paper arrived.
+- The photos Odoo is holding are copied into Google Drive, under `Rececao/<year>/<month>/`.
+- Odoo lets go of a photo only once Drive holds the very same file.
+- It is **off** unless `config.json` turns it on; off, it does nothing and logs nothing.
+
+It needs the Odoo module **Hole in One Receiving** (`hio_receiving`), whose own README explains the phone app, the pairing and the message to management.
+
+### Settings
+
+The `receiving` block of `config.json`:
+
+```json
+"receiving": {
+  "enabled": true,
+  "api_key": "THE_KEY_SET_IN_ODOO",
+  "folder": "Rececao"
+}
+```
+
+| Setting | Default | What it is |
+|---------|---------|------------|
+| `enabled` | off | Must be `true` (not `"true"`). |
+| `api_key` | none | Required. A **new** key, used for nothing else (not `odoo.api_key`), set in Odoo as the system parameter `hio_receiving.pipeline_key`. |
+| `url` | `odoo.webhook_url` | Address of Odoo, without a path. |
+| `folder` | `Rececao` | Folder for the photos, at the top of the Drive, outside `ScanSnap/`. |
+| `drive_remote` | `gdrive:<folder>` | The same folder as `rclone` names it. |
+| `timezone` | `Europe/Lisbon` | Timezone of the date and time in a photo's file name. |
+| `days` | `14` | A scan is reported, or reported again when it changes, for this many days. |
+| `link_lookups` | `3` | Drive links looked up per run, for scans Odoo gets no link for otherwise. |
+| `collect_seconds` | `60` | No new photo is started after this long; the rest wait for the next run. |
+
+A new key can be made with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
+
+**If nothing happens** and the log has no `receiving:` lines at all, the feature is off. Check that `enabled` is `true` and that there is a URL and a key. The key and the URL may contain only plain ASCII characters with no spaces inside (blanks around them are ignored). A key that breaks this turns the feature off. A `url` that breaks it is ignored and `odoo.webhook_url` is used instead; if that is no good either, the feature is off.
+
+### Deploying
+
+1. In Odoo, install `hio_receiving` and create the system parameter `hio_receiving.pipeline_key` with the new key.
+2. On the VPS, pull and deploy. This also regenerates `process_invoices.sh`:
+   ```bash
+   cd /root/holeinone_microservices
+   git pull
+   sudo ./invoice_classification/deploy.sh
+   ```
+3. Add the `receiving` block to the existing `config.json` by hand, since `deploy.sh` keeps that file as it is:
+   ```bash
+   sudo nano /home/invclassificator/invoice_classification/config.json
+   ```
+   The next run picks it up.
+4. The folder `Rececao/` appears at the top of the Drive with the first photo.
+5. Once the first photo is there, check **once** that Drive answers with an id and a checksum for it:
+   ```bash
+   sudo -u invclassificator -H rclone lsf --hash MD5 --format ih --separator ";" gdrive:Rececao/<year>/<month>/<file>
+   ```
+   It must print one line, `<Drive id>;<md5>`. That pairing is what lets Odoo release a photo, and it has only been tried on a local folder, not on the real Drive. If it prints nothing, or no md5, photos stay `waiting` and Odoo keeps them.
+
+Only scans recorded from the moment this version is deployed are reported, never the history before it.
+
+### What a run does
+
+The order of a run is below. Invoices follow it whether the feature is on or off; steps that talk to Odoo or carry photos happen only when it is on.
+
+1. Each scan folder's new files are identified and filed, and reported to Odoo folder by folder.
+2. At the end of the run the closing report is sent (this is how Odoo knows the pipeline is alive).
+3. Extraction and delivery of invoices run.
+4. The photos are collected, and a few Drive links are looked up.
+
+A failure here never stops invoices: it is logged, and the run carries on. What was not reported or collected is tried again on a later run.
+
+### Reading the log
+
+```bash
+journalctl -t invoice-classifier -f
+journalctl -t invoice-classifier | grep -i receiving
+```
+
+A healthy run shows lines like these:
+
+```
+receiving: report {'reported': 2, 'refused': 0, 'ok': True}
+receiving: photos {'stored': 1, 'waiting': 0, 'failed': 0}
+receiving: Drive links found: 0
+```
+
+- **report**: `reported` scans Odoo took, `refused` scans it could not read, `ok` false if the report did not get through. A report with `reported: 0` from a scan folder sends nothing, so it says nothing about Odoo; the closing report is always sent.
+- **photos**: `stored` are in Drive and released by Odoo; `waiting` are not in Drive yet, or ran out of time, and go on a later run; `failed` have an error line above.
+
+| Line | Meaning | What to do |
+|------|---------|------------|
+| `Odoo did not accept the scan report (HTTP 403)` or `no list of pending photos from Odoo (HTTP 403)` | Wrong key. | Make `receiving.api_key` and `hio_receiving.pipeline_key` the same. |
+| The same two lines with another code, such as `(HTTP 404)` or `(HTTP 502)` | The `url` is wrong, the module is not installed, or Odoo is down. | Check Odoo and the `url`. It is retried on the next run. |
+| `Odoo refused <file>: pdf <md5>: <reason>` | Odoo cannot read that scan. The others are still sent. | Read the reason. The file is not sent again until something about it changes. |
+| `the report failed` or `collecting the photos failed`, followed by an error trace | Usually Odoo cannot be reached. | Check Odoo and the `url`. It is retried on the next run. |
+| `the Drive is not mounted at <path>` | No photo is written without the Drive. | `systemctl status rclone-gdrive-invclassificator` |
+| `photo <id> is not in Drive yet as it was taken` | The upload has not finished. | Nothing, unless it repeats for the same photo: then do the `rclone lsf` check above. |
 
 ## OCR Fallback Classification Methods
 
