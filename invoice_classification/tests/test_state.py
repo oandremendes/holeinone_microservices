@@ -56,3 +56,45 @@ def test_suppliers_seed_and_register(conn):
     assert row['auto_registered'] == 1
     state.seed_suppliers(conn, {'other': ('504350900', 'X')})  # no clobber
     assert state.supplier_for_nif(conn, '504350900')['supplier_key'] == 'novadis'
+
+
+def _old_ledger(path):
+    """A ledger as it is in production today: no receiving columns, two rows."""
+    import sqlite3
+    c = sqlite3.connect(path)
+    c.executescript(state.SCHEMA.replace('receiving_sent TEXT,', '').replace('receiving_drive_id TEXT,', ''))
+    for md5 in ('a' * 32, 'b' * 32):
+        c.execute("INSERT INTO files (md5, original_name, current_path, created_at)"
+                  " VALUES (?, 'x.pdf', '/x.pdf', '2026-12-01T10:00:00+00:00')", (md5,))
+    c.commit(); c.close()
+
+
+def test_migration_marks_what_was_already_there(tmp_path):          # Review Focus 5
+    _old_ledger(tmp_path / 's.db')
+    conn = state.connect(tmp_path / 's.db')
+    assert [r['receiving_sent'] for r in conn.execute("SELECT * FROM files")] == ['before', 'before']
+    fid = state.insert_file(conn, md5='c' * 32, original_name='n.pdf', current_path='/n.pdf')
+    assert [r['id'] for r in state.receiving_candidates(conn, '2000-01-01')] == [fid]
+    conn.close()
+    conn = state.connect(tmp_path / 's.db')                          # a second start changes nothing
+    assert [r['id'] for r in state.receiving_candidates(conn, '2000-01-01')] == [fid]
+    conn.close()
+
+
+def test_candidates_leave_out_duplicates_and_old_rows(conn):
+    a = state.insert_file(conn, md5='a' * 32, original_name='a.pdf', current_path='/a.pdf')
+    b = state.insert_file(conn, md5='b' * 32, original_name='b.pdf', current_path='/b.pdf')
+    state.mark_duplicate(conn, b, a)
+    conn.execute("UPDATE files SET created_at='2026-01-01T00:00:00+00:00' WHERE id=?", (a,)); conn.commit()
+    assert state.receiving_candidates(conn, '2026-06-01') == []
+    assert [r['id'] for r in state.receiving_candidates(conn, '2025-01-01')] == [a]
+
+
+def test_qr_fields_come_in_order_and_marks_are_kept(conn):
+    fid = state.insert_file(conn, md5='a' * 32, original_name='a.pdf', current_path='/a.pdf')
+    state.add_qr(conn, fid, 1, 'A:1*G:FT 1', {'A': '1', 'G': 'FT 1'}, True)
+    state.add_qr(conn, fid, 2, 'A:1*G:NC 2', {'A': '1', 'G': 'NC 2'}, False)
+    assert [q['G'] for q in state.qr_fields(conn, fid)] == ['FT 1', 'NC 2']
+    state.set_receiving_sent(conn, fid, 'abc'); state.set_receiving_drive_id(conn, fid, 'DRV')
+    row = conn.execute("SELECT receiving_sent, receiving_drive_id FROM files WHERE id=?", (fid,)).fetchone()
+    assert tuple(row) == ('abc', 'DRV')
