@@ -281,6 +281,7 @@ cat > "${APP_DIR}/process_invoices.sh" <<'SCRIPTEOF'
 # Runs via systemd timer to process new invoices from Google Drive
 
 set -e
+export HIO_RUN_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Configuration
 PROJECT_DIR="@@APP_DIR@@"
@@ -318,7 +319,7 @@ for SOURCE_DIR in "${FOLDERS[@]}"; do
 
     logger -t "$LOG_TAG" "Found $PDF_COUNT PDF(s) in $SOURCE_DIR"
 
-    python classifier.py process "$SOURCE_DIR" --upload 2>&1 | while read -r line; do
+    python classifier.py process "$SOURCE_DIR" --upload --no-drain 2>&1 | while read -r line; do
         logger -t "$LOG_TAG" "$line"
     done
 done

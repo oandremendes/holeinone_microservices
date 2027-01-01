@@ -1,5 +1,13 @@
+import runpy
+import sys
+from datetime import datetime, timezone
+
+import pytest
+
+import classifier
 import classifier as clf
 import pipeline
+import receiving
 import state
 import api_config
 
@@ -54,6 +62,7 @@ def test_run_drain_invokes_pipeline_drain(tmp_path, monkeypatch):
                         lambda p: real_connect(tmp_path / 'state.db'))
     odoo = {'webhook_url': 'u', 'api_key': 'k', 'drive_remote': 'g:ScanSnap'}
     monkeypatch.setattr(api_config, 'get_odoo', lambda *a, **k: odoo)
+    monkeypatch.setattr(clf.Path, 'home', staticmethod(lambda: tmp_path))
     stats = clf.run_drain(dry_run=True)
     assert stats == {'sent': 0}
     assert len(calls) == 1
@@ -96,3 +105,107 @@ def test_run_drain_passes_scansnap_dirs_for_approvals(monkeypatch, tmp_path):
     classifier.run_drain()
     assert seen['dirs'] is not None
     assert seen['dirs']['approved'] == tmp_path / 'GoogleDrive' / 'ScanSnap' / 'APPROVED'
+
+
+def test_run_started_at_comes_from_the_script_or_from_the_clock():
+    now = datetime(2027, 1, 4, 18, 3, 9, tzinfo=timezone.utc)
+    assert classifier.run_started_at({'HIO_RUN_STARTED_AT': '2027-01-04T18:00:00Z'}, now) == '2027-01-04T18:00:00Z'
+    for bad in ({}, {'HIO_RUN_STARTED_AT': ''}, {'HIO_RUN_STARTED_AT': 'yesterday'},
+                {'HIO_RUN_STARTED_AT': '2027-01-04T18:00:00'}):
+        assert classifier.run_started_at(bad, now) == '2027-01-04T18:03:09Z'
+
+
+def test_receiving_is_not_touched_when_off(conn, monkeypatch):
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': False})
+    monkeypatch.setattr(receiving, 'report', lambda *a, **k: pytest.fail('called'))
+    classifier.receiving_step(conn, closing=True)
+
+
+def test_the_three_steps_run_in_order_and_one_failing_does_not_stop_the_others(conn, monkeypatch, caplog, tmp_path):
+    cfg = {'enabled': True}
+    calls = []
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: cfg)
+    def report(c, g, started, closing, **k):
+        calls.append(('report', closing)); raise OSError('odoo is down')
+    monkeypatch.setattr(receiving, 'report', report)
+    monkeypatch.setattr(receiving, 'collect', lambda g, root, **k: calls.append(('collect', root)))
+    monkeypatch.setattr(receiving, 'resolve_links', lambda c, g, **k: calls.append(('links',)))
+    classifier.receiving_step(conn, closing=True, mount_root=tmp_path)          # Review Focus 1: no exception
+    assert calls == [('report', True), ('collect', tmp_path), ('links',)]
+    assert 'receiving' in caplog.text and 'odoo is down' in caplog.text
+    calls.clear()
+    classifier.receiving_step(conn, closing=False, mount_root=tmp_path)
+    assert calls == [('report', False)]                                      # photos and links only at the end
+
+
+def test_each_step_logs_its_result(conn, monkeypatch, caplog, tmp_path):
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    monkeypatch.setattr(receiving, 'report', lambda *a, **k: {'reported': 2, 'refused': 0, 'ok': True})
+    monkeypatch.setattr(receiving, 'collect', lambda *a, **k: {'stored': 0, 'waiting': 1, 'failed': 0})
+    monkeypatch.setattr(receiving, 'resolve_links', lambda *a, **k: 3)
+    caplog.set_level('INFO')
+    classifier.receiving_step(conn, closing=True, mount_root=tmp_path)
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 3 and all(line.startswith('receiving:') for line in lines)
+    assert "'reported': 2" in lines[0] and "'waiting': 1" in lines[1] and '3' in lines[2]
+
+
+def test_settings_that_cannot_be_read_do_not_stop_the_run(conn, monkeypatch, caplog):
+    def broken():
+        raise AttributeError('receiving is not an object')
+    monkeypatch.setattr(api_config, 'get_receiving', broken)
+    classifier.receiving_step(conn, closing=True)
+    assert 'receiving:' in caplog.text
+
+
+def _run_process(monkeypatch, tmp_path, *flags):
+    """`classifier.py process` on a temporary folder with one scan; the calls
+    in the order they happened."""
+    source = tmp_path / 'ScanSnap'
+    source.mkdir()
+    (source / 'scan.pdf').write_bytes(b'%PDF x')
+    calls = []
+    real_connect = state.connect
+    monkeypatch.setattr(state, 'connect',
+                        lambda p: real_connect(tmp_path / 'state.db'))
+    monkeypatch.setattr(pipeline, 'handle_new_file', lambda *a, **k: calls.append('identify')
+                        or {'action': 'REVIEW', 'new_name': 'scan.pdf', 'file_id': None})
+    monkeypatch.setattr(pipeline, 'drain', lambda *a, **k: calls.append('drain') or {})
+    monkeypatch.setattr(api_config, 'get_receiving', lambda: {'enabled': True})
+    monkeypatch.setattr(receiving, 'report', lambda c, g, started, closing, **k:
+                        calls.append(('report', closing)))
+    monkeypatch.setattr(receiving, 'collect', lambda *a, **k: pytest.fail('called'))
+    monkeypatch.setattr(sys, 'argv', ['classifier.py', 'process', str(source), *flags])
+    runpy.run_path(classifier.__file__, run_name='__main__')
+    return calls
+
+
+def test_process_with_no_drain_reports_and_does_not_extract(monkeypatch, tmp_path):
+    calls = _run_process(monkeypatch, tmp_path, '--upload', '--no-drain')
+    assert calls == ['identify', ('report', False)]
+
+
+def test_process_reports_before_it_extracts(monkeypatch, tmp_path):
+    assert _run_process(monkeypatch, tmp_path) == ['identify', ('report', False), 'drain']
+
+
+def test_a_dry_run_of_process_reports_nothing(monkeypatch, tmp_path):
+    assert _run_process(monkeypatch, tmp_path, '--dry-run') == ['identify', 'drain']
+
+
+@pytest.mark.parametrize('dry_run, expected', [
+    (False, [('receiving', True), 'drain']),
+    (True, ['drain']),
+])
+def test_run_drain_does_receiving_before_extracting(monkeypatch, tmp_path, dry_run, expected):
+    calls = []
+    monkeypatch.setattr(classifier.Path, 'home', staticmethod(lambda: tmp_path))
+    real_connect = state.connect
+    monkeypatch.setattr(state, 'connect',
+                        lambda p: real_connect(tmp_path / 'state.db'))
+    monkeypatch.setattr(classifier, 'receiving_step', lambda conn, closing, **k:
+                        calls.append(('receiving', closing)))
+    monkeypatch.setattr(classifier.pipeline, 'drain',
+                        lambda *a, **k: calls.append('drain') or {})
+    classifier.run_drain(dry_run=dry_run)
+    assert calls == expected

@@ -154,6 +154,12 @@ def get_odoo(config=None):
             'drive_remote': cfg.get('drive_remote', 'gdrive:ScanSnap')}
 
 
+def _stripped(value):
+    """A setting without the blanks around it; None when nothing is left. A key
+    with a line break would be quoted, whole, by the HTTP library's error."""
+    return (value or '').strip() or None
+
+
 def get_receiving(config=None):
     """Get the receiving part's configuration with defaults.
 
@@ -162,8 +168,8 @@ def get_receiving(config=None):
     config = config if config is not None else _load_config()
     cfg = config.get('receiving', {})
     odoo = get_odoo(config)
-    url = cfg.get('url') or odoo['webhook_url'] or None
-    api_key = cfg.get('api_key') or None
+    url = _stripped(cfg.get('url')) or _stripped(odoo['webhook_url'])
+    api_key = _stripped(cfg.get('api_key'))
     folder = cfg.get('folder', 'Rececao')
     return {'enabled': bool(cfg.get('enabled') is True and url and api_key),
             'url': url,

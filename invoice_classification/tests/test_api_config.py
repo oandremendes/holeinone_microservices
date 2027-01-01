@@ -40,3 +40,12 @@ def test_receiving_empty_url_or_key_counts_as_absent():
     cfg = api_config.get_receiving({'odoo': {'webhook_url': ''},
                                     'receiving': {'enabled': True, 'api_key': 'K'}})
     assert (cfg['url'], cfg['enabled']) == (None, False)
+
+
+def test_receiving_url_and_key_lose_surrounding_whitespace():
+    cfg = api_config.get_receiving({'receiving': {'enabled': True, 'api_key': 'K\n',
+                                                  'url': ' https://odoo.example\r\n'}})
+    assert (cfg['url'], cfg['api_key'], cfg['enabled']) == ('https://odoo.example', 'K', True)
+    base = {'odoo': {'webhook_url': 'https://odoo.example\n'}}
+    cfg = api_config.get_receiving({**base, 'receiving': {'enabled': True, 'url': '  ', 'api_key': '   '}})
+    assert (cfg['url'], cfg['api_key'], cfg['enabled']) == ('https://odoo.example', None, False)

@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 
 # Image processing
@@ -1507,6 +1507,55 @@ def process_and_move(
     return stats
 
 
+def run_started_at(environ=os.environ, now=None) -> str:
+    """When this run of the timer began: HIO_RUN_STARTED_AT, as set by
+    process_invoices.sh, when it is an ISO 8601 time with a timezone;
+    otherwise the present time."""
+    value = environ.get('HIO_RUN_STARTED_AT', '')
+    try:
+        if datetime.fromisoformat(value.replace('Z', '+00:00')).tzinfo:
+            return value
+    except ValueError:
+        pass
+    now = now or datetime.now(timezone.utc)
+    return f'{now.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}'
+
+
+def receiving_step(conn, closing: bool, mount_root: Optional[Path] = None) -> None:
+    """The only way a run goes into the receiving part, which is never in the
+    way of the invoices: every failure is logged and swallowed.
+
+    Reports the scans to Odoo; at the closing of a run it also carries the
+    photos to Drive and looks up Drive links.
+    """
+    try:
+        import api_config
+        import receiving
+        cfg = api_config.get_receiving()
+        if not cfg['enabled']:
+            return
+    except Exception:
+        logger.exception('receiving: the setup failed')
+        return
+    try:
+        result = receiving.report(conn, cfg, run_started_at(), closing)
+        logger.info('receiving: report %s', result)
+    except Exception:
+        logger.exception('receiving: the report failed')
+    if not closing:
+        return
+    try:
+        result = receiving.collect(cfg, mount_root or Path.home() / 'GoogleDrive')
+        logger.info('receiving: photos %s', result)
+    except Exception:
+        logger.exception('receiving: collecting the photos failed')
+    try:
+        found = receiving.resolve_links(conn, cfg)
+        logger.info('receiving: Drive links found: %s', found)
+    except Exception:
+        logger.exception('receiving: looking up the Drive links failed')
+
+
 def run_drain(dry_run: bool = False) -> dict:
     """Phase B only: drain the extraction/Odoo retry queue.
 
@@ -1523,6 +1572,8 @@ def run_drain(dry_run: bool = False) -> dict:
     scansnap = Path.home() / 'GoogleDrive' / 'ScanSnap'
     dirs = pipeline.dirs_for_source(scansnap) if scansnap.is_dir() else None
     try:
+        if not dry_run:
+            receiving_step(conn, closing=True)
         stats = pipeline.drain(conn, dirs, api_config.get_odoo(), dry_run=dry_run)
     finally:
         conn.close()
@@ -1600,6 +1651,7 @@ Usage:
     python classifier.py process [folder]              # Process, rename and move files
     python classifier.py process [folder] --dry-run    # Show what would happen without moving
     python classifier.py process [folder] --upload     # Process and upload to OCR APIs
+    python classifier.py process [folder] --no-drain   # Identify only; 'drain' extracts later
     python classifier.py process [folder] --output-dir [dir]  # Custom output directory
     python classifier.py drain [--dry-run]             # Phase B only: retry the extraction/Odoo queue
     python classifier.py generate-templates            # Generate reference templates
@@ -1608,6 +1660,7 @@ Options:
     --dry-run        Show what would happen without making changes
     --upload         Upload classified invoices to configured OCR APIs
                      (Parseur for invoices, Docupipe for receipts)
+    --no-drain       With 'process': leave the extraction to the 'drain' command
     --output-dir     Directory for INTEGRATED/, MATCHED/ and REVIEW/ folders (default: source folder)
 
 Configuration:
@@ -1623,6 +1676,7 @@ Default folder: invoices_example/
     output_dir = None
     dry_run = '--dry-run' in args
     upload = '--upload' in args
+    no_drain = '--no-drain' in args
 
     # Parse --output-dir option
     for i, arg in enumerate(args):
@@ -1722,14 +1776,18 @@ Default folder: invoices_example/
             if dry_run:
                 print("\n[DRY RUN] No files were moved. Run without --dry-run to process.")
 
-            # Phase B: drain the extraction/Odoo queue for this ScanSnap root
             conn = state.connect(Path(__file__).parent / 'state.db')
-            dirs_extra = _dirs_for_source(invoices_dir)
-            drain_stats = pipeline.drain(conn, dirs_extra, api_config.get_odoo(),
-                                         dry_run=dry_run)
+            # the new scans are reported before any slow extraction starts
+            if not dry_run:
+                receiving_step(conn, closing=False)
+            if not no_drain:
+                # Phase B: drain the extraction/Odoo queue for this ScanSnap root
+                dirs_extra = _dirs_for_source(invoices_dir)
+                drain_stats = pipeline.drain(conn, dirs_extra, api_config.get_odoo(),
+                                             dry_run=dry_run)
+                logger.info(f"Drain: {drain_stats}")
+                print(f"\nDrain: {drain_stats}")
             conn.close()
-            logger.info(f"Drain: {drain_stats}")
-            print(f"\nDrain: {drain_stats}")
 
         elif command == 'drain':
             # Phase B standalone: run every timer tick even when no folder
