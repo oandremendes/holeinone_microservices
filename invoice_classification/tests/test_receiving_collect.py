@@ -13,6 +13,12 @@ CFG = {'enabled': True, 'url': 'https://odoo.example/', 'api_key': 'K', 'days': 
        'folder': 'Rececao', 'drive_remote': 'gdrive:Rececao', 'timezone': 'Europe/Lisbon'}
 
 
+@pytest.fixture(autouse=True)
+def mounted(tmp_path):
+    """tmp_path stands for the mounted Drive, which has the scans folder."""
+    (tmp_path / 'ScanSnap').mkdir()
+
+
 class FakeOdoo:
     """The three photo routes."""
 
@@ -163,4 +169,55 @@ def test_a_list_that_cannot_be_read_is_no_work(tmp_path, caplog, answer):
     assert receiving.collect(CFG, tmp_path, http=lambda *a: (200, answer), resolver=lambda r: ('DRV', MD5)) == \
            {'stored': 0, 'waiting': 0, 'failed': 0}
     assert [r.levelname for r in caplog.records] == ['ERROR']
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == [tmp_path / 'ScanSnap']
+
+
+@pytest.mark.parametrize('marker', ['nothing', 'a file'])
+def test_nothing_is_done_when_the_drive_is_not_mounted(tmp_path, caplog, marker):
+    # Writing into the bare mount point would keep rclone from mounting again
+    (tmp_path / 'ScanSnap').rmdir()
+    if marker == 'a file':
+        (tmp_path / 'ScanSnap').write_bytes(b'')
+    before = list(tmp_path.rglob('*'))
+    def no_request(*a): raise AssertionError('a request was made')
+    assert receiving.collect(CFG, tmp_path, http=no_request, resolver=lambda r: ('DRV', MD5)) == \
+           {'stored': 0, 'waiting': 0, 'failed': 0}
+    assert list(tmp_path.rglob('*')) == before
+    assert 'not mounted' in caplog.text and str(tmp_path) in caplog.text
+
+
+def test_a_mount_root_that_does_not_exist_is_not_created(tmp_path):
+    root = tmp_path / 'GoogleDrive'
+    receiving.collect(CFG, root, http=FakeOdoo([PHOTO], {7: JPEG}), resolver=lambda r: ('DRV', MD5))
+    assert not root.exists()
+
+
+def test_a_mount_lost_during_the_run_stops_the_writing(tmp_path, caplog):
+    odoo = FakeOdoo([PHOTO, {**PHOTO, 'id': 8}, {**PHOTO, 'id': 9}], {7: JPEG, 8: JPEG, 9: JPEG})
+    def unmounting(method, url, headers, body=None):
+        answer = odoo(method, url, headers, body)
+        if url.endswith('/7/stored'):
+            (tmp_path / 'ScanSnap').rmdir()
+        return answer
+    assert receiving.collect(CFG, tmp_path, http=unmounting, resolver=lambda r: ('DRV', MD5)) == \
+           {'stored': 1, 'waiting': 0, 'failed': 1}
+    assert [p.name for p in tmp_path.rglob('*.jpg')] == ['20270104_1032_Teofilo_7.jpg']
+    assert odoo.downloads == 2                                        # the third is not attempted
+    assert not (tmp_path / 'ScanSnap').exists()
+    assert 'not mounted' in caplog.text
+
+
+@pytest.mark.parametrize('bad_id', ['../7', '../../../7', 'abc', None])
+def test_a_photo_without_an_integer_id_fails_and_the_next_still_goes(tmp_path, caplog, bad_id):
+    odoo = FakeOdoo([{**PHOTO, 'id': bad_id}, PHOTO], {7: JPEG})
+    urls = []
+    def recording(method, url, headers, body=None):
+        urls.append(url.partition('/photos/')[2])
+        return odoo(method, url, headers, body)
+    assert receiving.collect(CFG, tmp_path, http=recording, resolver=lambda r: ('DRV', MD5)) == \
+           {'stored': 1, 'waiting': 0, 'failed': 1}
+    assert urls == ['pending', '7', '7/stored']                       # none made from the bad id
+    assert [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob('*') if p.is_file()] == \
+           ['Rececao/2027/01/20270104_1032_Teofilo_7.jpg']
+    assert odoo.downloads == 1 and list(odoo.stored) == [7]
+    assert [r.levelname for r in caplog.records] == ['ERROR']

@@ -22,6 +22,13 @@ import state
 
 logger = logging.getLogger(__name__)
 
+# a folder that exists only in the Drive: without it, the Drive is not mounted
+MOUNT_MARKER = 'ScanSnap'
+
+
+class _NotMounted(Exception):
+    pass
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect comes back as its status: following it would take the key to
@@ -150,6 +157,11 @@ def _md5(data):
     return hashlib.md5(data).hexdigest()
 
 
+def _mounted(mount_root):
+    # os.path and not Path: a dead mount answers False instead of raising
+    return os.path.isdir(os.path.join(mount_root, MOUNT_MARKER))
+
+
 def _write(file, data):
     """Through a temporary name beside it, so that the file is never half there."""
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -163,6 +175,8 @@ def _write(file, data):
 
 def _collect_one(cfg, mount_root, photo, base, http, resolver):
     """Carry one photo to Drive; 'stored', 'waiting' or 'failed'."""
+    # it goes into a path and a URL
+    photo = {**photo, 'id': int(photo['id'])}
     year, month, name = photo_name(photo, ZoneInfo(cfg['timezone']))
     path = f'{cfg["folder"]}/{year}/{month}/{name}'
     file = Path(mount_root) / path
@@ -176,6 +190,9 @@ def _collect_one(cfg, mount_root, photo, base, http, resolver):
         if _md5(data) != photo['md5']:
             logger.error('receiving: photo %s arrived with another checksum', photo['id'])
             return 'failed'
+        # a file written in a bare mount point keeps rclone from mounting again
+        if not _mounted(mount_root):
+            raise _NotMounted
         _write(file, data)
     found = resolver(f'{cfg["drive_remote"]}/{year}/{month}/{name}')
     if found is None:
@@ -206,6 +223,9 @@ def collect(cfg, mount_root, http=default_http, resolver=None):
     resolver = resolver or odoo_send.resolve_drive_file
     base = cfg['url'].rstrip('/') + '/hio/receiving/photos'
     result = {'stored': 0, 'waiting': 0, 'failed': 0}
+    if not _mounted(mount_root):
+        logger.error('receiving: the Drive is not mounted at %s', mount_root)
+        return result
     status, raw = http('GET', base + '/pending', {'X-API-Key': cfg['api_key']})
     try:
         photos = json.loads(raw)['photos'] if status == 200 else None
@@ -217,6 +237,11 @@ def collect(cfg, mount_root, http=default_http, resolver=None):
     for photo in photos:
         try:
             outcome = _collect_one(cfg, mount_root, photo, base, http, resolver)
+        except _NotMounted:
+            logger.error('receiving: the Drive is not mounted at %s any more; '
+                         'photo %s and those after it wait', mount_root, photo['id'])
+            result['failed'] += 1
+            break
         except Exception as err:
             # only the kind of error: its text can carry the key or the photo
             photo_id = photo.get('id') if isinstance(photo, dict) else None
