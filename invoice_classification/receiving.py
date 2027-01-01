@@ -150,15 +150,20 @@ def report(conn, cfg, run_started_at, closing, http=default_http, now=None):
 def resolve_links(conn, cfg, resolver=None, now=None):
     """Look up in Drive a few of the reported scans that Odoo gets no link for
     otherwise (only a sent invoice takes one there), newest first; the next
-    report carries what is found.
+    report carries what is found. Each 5 minutes the start moves on by one scan,
+    so that those never found do not keep the others from being asked about.
 
     `resolver(remote_path)` answers a Drive id or None. Returns how many were
     found.
     """
+    now = now or datetime.now(timezone.utc)
     resolver = resolver or (lambda remote: odoo_send.resolve_drive_id(remote, timeout=10))
     unlinked = [row for row in reversed(state.receiving_candidates(conn, _since(cfg, now)))
                 if not row['receiving_drive_id'] and row['status'] != 'sent'
                 and '/ScanSnap/' in row['current_path']]
+    if unlinked:
+        offset = int(now.timestamp()) // 300 % len(unlinked)
+        unlinked = unlinked[offset:] + unlinked[:offset]
     found = 0
     for row in unlinked[:cfg['link_lookups']]:
         inside = row['current_path'].partition('/ScanSnap/')[2]

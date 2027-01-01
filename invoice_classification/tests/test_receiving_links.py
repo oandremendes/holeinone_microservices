@@ -22,11 +22,35 @@ def test_links_are_looked_up_for_a_few_unsent_scans_newest_first(conn):
     for c, s in (('a', 'review_folder'), ('b', 'sent'), ('c', 'needs_review'), ('d', 'nao_fatura')):
         review(conn, c, status=s)
     asked = []
+    # three eligible rows, and a number of 5-minute periods that is a multiple of three: offset 0
+    now = NOW - timedelta(minutes=5)
+    assert int(now.timestamp()) // 300 % 3 == 0
     found = receiving.resolve_links(conn, {**LINKS, 'link_lookups': 2},
-                                    resolver=lambda remote: asked.append(remote) or 'DRV', now=NOW)
+                                    resolver=lambda remote: asked.append(remote) or 'DRV', now=now)
     assert found == 2
     assert asked == ['gdrive:ScanSnap/REVIEW/d.pdf', 'gdrive:ScanSnap/REVIEW/c.pdf']
     assert drive_ids(conn) == [None, None, 'DRV', 'DRV']
+
+
+def test_the_lookups_rotate_so_that_every_scan_is_asked_about(conn):
+    for c in 'abcde':
+        review(conn, c)
+    asked = []
+    for run in range(5):
+        receiving.resolve_links(conn, {**LINKS, 'link_lookups': 2}, resolver=asked.append,
+                                now=NOW + timedelta(minutes=5 * run))
+    assert len(asked) == 10
+    assert set(asked) == {f'gdrive:ScanSnap/REVIEW/{c}.pdf' for c in 'abcde'}
+
+
+def test_a_call_never_asks_about_the_same_scan_twice(conn):
+    for c in 'ab':
+        review(conn, c)
+    for run in range(2):                                   # both offsets
+        asked = []
+        receiving.resolve_links(conn, LINKS, resolver=asked.append,
+                                now=NOW + timedelta(minutes=5 * run))
+        assert sorted(asked) == ['gdrive:ScanSnap/REVIEW/a.pdf', 'gdrive:ScanSnap/REVIEW/b.pdf']
 
 
 def test_a_link_found_is_reported_with_the_scan(conn):
