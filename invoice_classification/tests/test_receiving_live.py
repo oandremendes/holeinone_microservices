@@ -26,7 +26,8 @@ class _Secret(str):
 
 URL = os.environ.get('HIO_RECEIVING_LIVE_URL')
 # never held as a plain str: pytest prints the arguments of a frame that fails
-KEY = _Secret(os.environ.get('HIO_RECEIVING_LIVE_KEY', ''))
+# stripped, as get_receiving strips it: the logs are searched for what is really sent
+KEY = _Secret(os.environ.get('HIO_RECEIVING_LIVE_KEY', '').strip())
 
 if not (URL and KEY):
     pytest.skip('HIO_RECEIVING_LIVE_URL and HIO_RECEIVING_LIVE_KEY are not set',
