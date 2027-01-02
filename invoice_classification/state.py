@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS files (
   status TEXT NOT NULL DEFAULT 'queued',
   superseded_by INTEGER REFERENCES files(id),
   duplicate_of INTEGER REFERENCES files(id),
+  receiving_sent TEXT,
+  receiving_drive_id TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS qr_codes (
@@ -48,7 +50,22 @@ def connect(db_path):
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA journal_mode=WAL')
     conn.executescript(SCHEMA)
+    _add_receiving_columns(conn)
     return conn
+
+
+def _add_receiving_columns(conn):
+    """Migrate a ledger from before the receiving feature. The rows it already
+    holds are marked 'before', so they are never reported. One transaction:
+    the columns must never exist without the mark."""
+    columns = [r['name'] for r in conn.execute('PRAGMA table_info(files)')]
+    if 'receiving_sent' in columns:
+        return
+    with conn:
+        conn.execute('BEGIN')
+        conn.execute('ALTER TABLE files ADD COLUMN receiving_sent TEXT')
+        conn.execute('ALTER TABLE files ADD COLUMN receiving_drive_id TEXT')
+        conn.execute("UPDATE files SET receiving_sent = 'before'")
 
 
 def insert_file(conn, *, md5, original_name, current_path, nif=None, atcud=None,
@@ -82,6 +99,33 @@ def add_qr(conn, file_id, page, raw_payload, parsed, is_primary):
     conn.execute("INSERT INTO qr_codes (file_id, page, raw_payload, parsed_json,"
                  " is_primary) VALUES (?,?,?,?,?)",
                  (file_id, page, raw_payload, json.dumps(parsed), int(is_primary)))
+    conn.commit()
+
+
+def qr_fields(conn, file_id):
+    """Parsed fields of every fiscal QR of the file, in the order stored."""
+    import json
+    rows = conn.execute("SELECT parsed_json FROM qr_codes WHERE file_id = ?"
+                        " ORDER BY id", (file_id,))
+    return [json.loads(r['parsed_json']) for r in rows]
+
+
+def receiving_candidates(conn, since):
+    """Files that may have to be reported to Odoo: not duplicates, not from
+    before the receiving feature, created at or after `since` (ISO string)."""
+    return conn.execute(
+        "SELECT * FROM files WHERE duplicate_of IS NULL"
+        " AND receiving_sent IS NOT 'before' AND created_at >= ? ORDER BY id",
+        (since,)).fetchall()
+
+
+def set_receiving_sent(conn, file_id, value):
+    conn.execute("UPDATE files SET receiving_sent=? WHERE id=?", (value, file_id))
+    conn.commit()
+
+
+def set_receiving_drive_id(conn, file_id, drive_id):
+    conn.execute("UPDATE files SET receiving_drive_id=? WHERE id=?", (drive_id, file_id))
     conn.commit()
 
 

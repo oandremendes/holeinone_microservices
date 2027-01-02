@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 import pytest
 import pipeline
 import state
@@ -212,7 +213,7 @@ def test_artifact_name_follows_filed_pdf_name(conn, tmp_path, monkeypatch):
 
 def test_no_qr_hold_prefills_extracted_date(conn, tmp_path, monkeypatch):
     # No decodable QR: the invoice is held for manual (second) approval, but
-    # when the extraction read a date the file is renamed 2026XXXX_ ->
+    # when the extraction read a date the file is renamed <current year>XXXX_ ->
     # YYYYMMDD_ and doc_date stored, so the QA queue is organized by date.
     source = tmp_path / 'ScanSnap'
     source.mkdir()
@@ -224,7 +225,7 @@ def test_no_qr_hold_prefills_extracted_date(conn, tmp_path, monkeypatch):
     src = source / 'scan01.pdf'
     src.write_bytes(b'%PDF norqr')
     out = pipeline.handle_new_file(src, conn, dirs, lambda p: ('reichurrasco', None))
-    assert out['new_name'].startswith('2026XXXX_')
+    assert out['new_name'].startswith(f'{datetime.now().year}XXXX_')
     ext = dict(GOOD_EXT, supplier_nif='515553565', date='2026-05-17')
     stats = pipeline.drain(conn, dirs, ODOO, extractor=_extractor(ext),
                            poster=lambda u, b, h: {'result': {}},
@@ -266,7 +267,7 @@ def test_no_qr_hold_without_date_keeps_name(conn, tmp_path, monkeypatch):
                    poster=lambda u, b, h: {'result': {}},
                    resolver=lambda remote: None)
     row = conn.execute("SELECT * FROM files WHERE id=?", (out['file_id'],)).fetchone()
-    assert '2026XXXX_' in row['current_path'] and row['doc_date'] is None
+    assert f'{datetime.now().year}XXXX_' in row['current_path'] and row['doc_date'] is None
 
 
 def _held_env(conn, tmp_path, monkeypatch, ext_overrides=None):

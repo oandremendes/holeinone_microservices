@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 
 # Image processing
@@ -1507,6 +1507,84 @@ def process_and_move(
     return stats
 
 
+def run_started_at(environ=os.environ, now=None) -> str:
+    """When this run of the timer began: HIO_RUN_STARTED_AT, as set by
+    process_invoices.sh, when it is an ISO 8601 time with a timezone;
+    otherwise the present time."""
+    value = environ.get('HIO_RUN_STARTED_AT', '')
+    try:
+        if datetime.fromisoformat(value.replace('Z', '+00:00')).tzinfo:
+            return value
+    except ValueError:
+        pass
+    now = now or datetime.now(timezone.utc)
+    return f'{now.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}'
+
+
+# the settings that keep the receiving part off are named once per process
+_receiving_warned = False
+
+
+def _receiving_failed(step: str, err: Exception) -> None:
+    """One line and no traceback: while Odoo is down, every run comes here."""
+    text = ' '.join(str(err).split())
+    logger.error('receiving: %s failed (%s: %s)', step, type(err).__name__, text)
+
+
+def _receiving_cfg() -> Optional[dict]:
+    """The receiving part's settings; None when it is off or they cannot be read."""
+    global _receiving_warned
+    try:
+        import api_config
+        cfg = api_config.get_receiving()
+        if cfg['enabled']:
+            return cfg
+        if cfg.get('problems') and not _receiving_warned:
+            _receiving_warned = True
+            logger.warning('receiving: turned on but not usable (%s); nothing will be reported',
+                           ', '.join(cfg['problems']))
+    except Exception as err:
+        _receiving_failed('reading the settings', err)
+    return None
+
+
+# receiving_report and receiving_collect are the only ways a run goes into the
+# receiving part, which is never in the way of the invoices: every failure is
+# logged and swallowed.
+
+def receiving_report(conn, closing: bool) -> None:
+    """Report the scans to Odoo."""
+    cfg = _receiving_cfg()
+    if cfg is None:
+        return
+    try:
+        import receiving
+        result = receiving.report(conn, cfg, run_started_at(), closing)
+        logger.info('receiving: report %s', result)
+    except Exception as err:
+        _receiving_failed('the report', err)
+
+
+def receiving_collect(conn, mount_root: Optional[Path] = None) -> None:
+    """Carry the photos to Drive and look up Drive links; slow, so only once the
+    invoices are done."""
+    cfg = _receiving_cfg()
+    if cfg is None:
+        return
+    try:
+        import receiving
+        result = receiving.collect(cfg, mount_root or Path.home() / 'GoogleDrive')
+        logger.info('receiving: photos %s', result)
+    except Exception as err:
+        _receiving_failed('collecting the photos', err)
+    try:
+        import receiving
+        found = receiving.resolve_links(conn, cfg)
+        logger.info('receiving: Drive links found: %s', found)
+    except Exception as err:
+        _receiving_failed('looking up the Drive links', err)
+
+
 def run_drain(dry_run: bool = False) -> dict:
     """Phase B only: drain the extraction/Odoo retry queue.
 
@@ -1523,7 +1601,11 @@ def run_drain(dry_run: bool = False) -> dict:
     scansnap = Path.home() / 'GoogleDrive' / 'ScanSnap'
     dirs = pipeline.dirs_for_source(scansnap) if scansnap.is_dir() else None
     try:
+        if not dry_run:
+            receiving_report(conn, closing=True)
         stats = pipeline.drain(conn, dirs, api_config.get_odoo(), dry_run=dry_run)
+        if not dry_run:
+            receiving_collect(conn)
     finally:
         conn.close()
     logger.info(f"Drain: {stats}")
@@ -1600,6 +1682,7 @@ Usage:
     python classifier.py process [folder]              # Process, rename and move files
     python classifier.py process [folder] --dry-run    # Show what would happen without moving
     python classifier.py process [folder] --upload     # Process and upload to OCR APIs
+    python classifier.py process [folder] --no-drain   # Identify only; 'drain' extracts later
     python classifier.py process [folder] --output-dir [dir]  # Custom output directory
     python classifier.py drain [--dry-run]             # Phase B only: retry the extraction/Odoo queue
     python classifier.py generate-templates            # Generate reference templates
@@ -1608,6 +1691,7 @@ Options:
     --dry-run        Show what would happen without making changes
     --upload         Upload classified invoices to configured OCR APIs
                      (Parseur for invoices, Docupipe for receipts)
+    --no-drain       With 'process': leave the extraction to the 'drain' command
     --output-dir     Directory for INTEGRATED/, MATCHED/ and REVIEW/ folders (default: source folder)
 
 Configuration:
@@ -1623,6 +1707,7 @@ Default folder: invoices_example/
     output_dir = None
     dry_run = '--dry-run' in args
     upload = '--upload' in args
+    no_drain = '--no-drain' in args
 
     # Parse --output-dir option
     for i, arg in enumerate(args):
@@ -1722,14 +1807,18 @@ Default folder: invoices_example/
             if dry_run:
                 print("\n[DRY RUN] No files were moved. Run without --dry-run to process.")
 
-            # Phase B: drain the extraction/Odoo queue for this ScanSnap root
             conn = state.connect(Path(__file__).parent / 'state.db')
-            dirs_extra = _dirs_for_source(invoices_dir)
-            drain_stats = pipeline.drain(conn, dirs_extra, api_config.get_odoo(),
-                                         dry_run=dry_run)
+            # the new scans are reported before any slow extraction starts
+            if not dry_run:
+                receiving_report(conn, closing=False)
+            if not no_drain:
+                # Phase B: drain the extraction/Odoo queue for this ScanSnap root
+                dirs_extra = _dirs_for_source(invoices_dir)
+                drain_stats = pipeline.drain(conn, dirs_extra, api_config.get_odoo(),
+                                             dry_run=dry_run)
+                logger.info(f"Drain: {drain_stats}")
+                print(f"\nDrain: {drain_stats}")
             conn.close()
-            logger.info(f"Drain: {drain_stats}")
-            print(f"\nDrain: {drain_stats}")
 
         elif command == 'drain':
             # Phase B standalone: run every timer tick even when no folder

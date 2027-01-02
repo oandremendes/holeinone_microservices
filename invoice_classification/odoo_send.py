@@ -87,7 +87,7 @@ def build_payload(file_row, extraction, document_url=None):
     return payload
 
 
-def resolve_drive_id(remote_path, run=None):
+def resolve_drive_id(remote_path, run=None, timeout=30):
     """ID Drive de um ficheiro via `rclone lsf --format i`; None em falha.
 
     Tenta primeiro com --drive-shared-with-me (a pasta ScanSnap pertence a
@@ -101,11 +101,33 @@ def resolve_drive_id(remote_path, run=None):
     for flags in (['--drive-shared-with-me'], []):
         try:
             proc = run(['rclone', 'lsf', '--format', 'i', *flags, remote_path],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=timeout)
         except Exception:
             return None
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip().splitlines()[0]
+    return None
+
+
+def resolve_drive_file(remote_path, run=None, timeout=30):
+    """(ID Drive, md5 que o Drive tem) de um ficheiro; None em falha.
+
+    O md5 é o do conteúdo que já está no Drive, não o da cache do rclone.
+    Mesmas duas tentativas de resolve_drive_id.
+    """
+    if run is None:
+        import subprocess
+        run = subprocess.run
+    for flags in (['--drive-shared-with-me'], []):
+        try:
+            proc = run(['rclone', 'lsf', '--hash', 'MD5', '--format', 'ih',
+                        '--separator', ';', *flags, remote_path],
+                       capture_output=True, text=True, timeout=timeout)
+        except Exception:
+            return None
+        if proc.returncode == 0 and proc.stdout.strip():
+            drive_id, _, md5 = proc.stdout.strip().splitlines()[0].partition(';')
+            return (drive_id, md5) if drive_id and md5 else None
     return None
 
 
